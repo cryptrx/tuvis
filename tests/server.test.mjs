@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
@@ -136,5 +137,81 @@ test('Store: authorization alanını [REDACTED] yaparak yazar', async () => {
 
     const record = JSON.parse(readLines(dataFile)[0]);
     assert.equal(record.authorization, '[REDACTED]');
+  });
+});
+
+test('GET /api/export?format=csv: ham CSV döner (JSON string literal değil)', async () => {
+  await withServer(async ({ base }) => {
+    await postEvent(base, sampleEvent());
+
+    const res = await fetch(`${base}/api/export?format=csv`, {
+      headers: { 'x-panel-token': PANEL_TOKEN },
+    });
+    assert.equal(res.status, 200);
+    const text = await res.text();
+
+    assert.equal(text[0], 'i', 'başta JSON tırnağı yok');
+    assert.ok(!text.startsWith('"'), 'JSON string literal değil');
+    assert.ok(text.includes('\n'), 'gerçek satır sonu var (\\n dizgesi değil)');
+
+    const rows = text.trim().split('\n');
+    assert.equal(rows.length, 2, 'başlık + 1 kayıt satırı');
+    assert.equal(rows[0], 'id,ts,source,chat,from,direction,text,sha256');
+    assert.equal(rows[1].split(',').length, 8, 'CSV satırı 8 kolon');
+    assert.equal(rows[1].split(',')[3], 'Test Sohbeti');
+  });
+});
+
+test('Büyük POST gövdesi (>1MB): 400, kayıt yok ve bağlantı kapatılır', async () => {
+  await withServer(async ({ base, dataFile }) => {
+    const url = new URL(base);
+    const result = await new Promise((resolve, reject) => {
+      let status;
+      let ended = false;
+      let closed = false;
+      let timer;
+      const done = () => {
+        if (ended && closed) {
+          clearTimeout(timer);
+          resolve({ status, closed });
+        }
+      };
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: Number(url.port),
+          method: 'POST',
+          path: '/relay/events',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${RELAY_TOKEN}`,
+          },
+        },
+        (res) => {
+          status = res.statusCode;
+          res.socket.once('close', () => {
+            closed = true;
+            done();
+          });
+          res.resume();
+          res.on('end', () => {
+            ended = true;
+            done();
+          });
+        },
+      );
+      req.on('error', (err) => {
+        if (status === undefined) reject(err);
+      });
+      // 1.000.100 bayt: sınırı geçen, tek seferde yazılan geçerli bir JSON string.
+      req.end(`"${'a'.repeat(1_000_098)}"`);
+
+      // Güvenlik: bağlantı kapanmazsa test askıda kalmasın.
+      timer = setTimeout(() => resolve({ status, closed: false }), 3000);
+    });
+
+    assert.equal(result.status, 400);
+    assert.equal(result.closed, true, 'sunucu bağlantıyı kapattı');
+    assert.equal(readLines(dataFile).length, 0, 'kayıt yazılmadı');
   });
 });

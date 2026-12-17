@@ -42,25 +42,35 @@ function loadExisting(file) {
   }
 }
 
-function send(res, status, body, headers = {}) {
+const MAX_BODY_BYTES = 1_000_000;
+
+// `raw=true`: gövde zaten serileştirilmiş (CSV gibi) olduğunda JSON.stringify uygulanmaz.
+function send(res, status, body, headers = {}, raw = false) {
   if (body === undefined) {
     res.writeHead(status, headers);
     res.end();
     return;
   }
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers });
-  res.end(JSON.stringify(body));
+  res.end(raw ? body : JSON.stringify(body));
 }
 
-function readJson(req) {
+function readJson(req, res) {
   return new Promise((resolve, reject) => {
     let raw = '';
+    let tooLarge = false;
     req.setEncoding('utf8');
     req.on('data', (chunk) => {
+      if (tooLarge) return; // sınır aşıldı: daha fazla biriktirme, parçaları at
       raw += chunk;
-      if (raw.length > 1e6) reject(new Error('payload too large'));
+      if (raw.length > MAX_BODY_BYTES) {
+        tooLarge = true;
+        raw = ''; // tamponu hemen serbest bırak
+        reject(new Error('payload too large'));
+      }
     });
     req.on('end', () => {
+      if (tooLarge) return;
       try {
         resolve(raw.trim() === '' ? {} : JSON.parse(raw));
       } catch (err) {
@@ -68,6 +78,8 @@ function readJson(req) {
       }
     });
     req.on('error', reject);
+    // 400 yanıtı gönderildikten sonra isteği kapat: istemci akışı sürdüremesin.
+    if (res) res.once('finish', () => { if (tooLarge) req.destroy(); });
   });
 }
 
@@ -126,7 +138,7 @@ export function startServer(options = {}) {
         }
         let event;
         try {
-          event = await readJson(req);
+          event = await readJson(req, res);
         } catch {
           send(res, 400, { error: 'invalid json' });
           return;
@@ -174,7 +186,7 @@ export function startServer(options = {}) {
         if (req.method === 'POST' && path === '/api/toggle') {
           let body;
           try {
-            body = await readJson(req);
+            body = await readJson(req, res);
           } catch {
             send(res, 400, { error: 'invalid json' });
             return;
@@ -197,7 +209,7 @@ export function startServer(options = {}) {
             send(res, 200, toCsv(events), {
               'content-type': 'text/csv; charset=utf-8',
               'content-disposition': 'attachment; filename="capture.csv"',
-            });
+            }, true);
           } else {
             send(res, 200, events, {
               'content-disposition': 'attachment; filename="capture.json"',
