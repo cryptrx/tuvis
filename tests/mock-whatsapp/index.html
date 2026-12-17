@@ -1,0 +1,87 @@
+<!doctype html>
+<!-- OSINT / Pentest Lab — yerel WhatsApp benzeri mock sayfa (LAB ARTEFAKTI). -->
+<!-- Harici kaynak/CDN yok; yalnızca yerel sohbet DOM'u üretir. -->
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smoke Test Sohbeti - WhatsApp</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #e5ddd5;
+      color: #111b21;
+    }
+    .shell { max-width: 720px; margin: 24px auto; background: #fff; min-height: 80vh; display: flex; flex-direction: column; box-shadow: 0 1px 8px rgba(0,0,0,.18); }
+    header { padding: 14px 18px; border-bottom: 1px solid #e9edef; background: #f0f2f5; font-weight: 600; }
+    [role="list"] { flex: 1; padding: 18px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+    .message-in, .message-out { display: flex; }
+    .message-out { justify-content: flex-end; }
+    [data-testid="message"] {
+      max-width: 70%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #fff;
+      box-shadow: 0 1px 1px rgba(0,0,0,.12);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .message-out [data-testid="message"] { background: #d9fdd3; }
+    .composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #e9edef; background: #f0f2f5; }
+    .composer input { flex: 1; padding: 10px 12px; border: 1px solid #d1d7db; border-radius: 20px; font: inherit; }
+    .composer button { padding: 10px 18px; border: 0; border-radius: 20px; background: #00a884; color: #fff; font: inherit; cursor: pointer; }
+    .composer button:focus-visible, .composer input:focus-visible { outline: 2px solid #128c7e; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header data-testid="conversation-header">Smoke Test Sohbeti</header>
+
+    <!-- Koleksiyoncu [data-pre-plain-text] balonlarını ve ata[data-id] düğümlerini arar. -->
+    <div role="list" id="message-list" aria-label="Mesajlar">
+      <div class="message-in" data-id="seed-row-1">
+        <div data-testid="message" data-pre-plain-text="[14:30, 17/12/2026] Sistem:">Mock sohbet hazır.</div>
+      </div>
+    </div>
+
+    <form class="composer" id="composer">
+      <input id="message-input" name="message" type="text" autocomplete="off"
+             placeholder="Mesaj yaz..." value="smoke message">
+      <button id="add-message" data-testid="add-message" type="submit">Gönder</button>
+    </form>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+      var list = document.getElementById('message-list');
+      var input = document.getElementById('message-input');
+      var form = document.getElementById('composer');
+      var counter = 1;
+      window.__lastAddedText = '';
+
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var text = (input.value || '').trim() || ('mesaj-' + counter);
+        var row = document.createElement('div');
+        row.className = 'message-out';
+        row.setAttribute('data-id', 'smoke-row-' + counter);
+
+        var bubble = document.createElement('div');
+        bubble.setAttribute('data-testid', 'message');
+        bubble.setAttribute('data-pre-plain-text', '[14:32, 17/12/2026] Smoke User:');
+        bubble.textContent = text;
+
+        row.appendChild(bubble);
+        list.appendChild(row);
+        window.__lastAddedText = text;
+        counter += 1;
+        input.value = '';
+      });
+    })();
+  </script>
+</body>
+</html>

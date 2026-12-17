@@ -215,3 +215,32 @@ test('Büyük POST gövdesi (>1MB): 400, kayıt yok ve bağlantı kapatılır', 
     assert.equal(readLines(dataFile).length, 0, 'kayıt yazılmadı');
   });
 });
+
+test('CORS: OPTIONS /relay/events preflight 204 ve izin başlıkları; POST yanıtında ACAO var', async () => {
+  await withServer(async ({ base }) => {
+    const pre = await fetch(`${base}/relay/events`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'http://127.0.0.1:12345',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization, content-type',
+      },
+    });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get('access-control-allow-origin'), '*');
+    assert.match(pre.headers.get('access-control-allow-headers') || '', /authorization/i);
+    assert.match(pre.headers.get('access-control-allow-methods') || '', /POST/i);
+
+    const post = await fetch(`${base}/relay/events`, {
+      method: 'POST',
+      headers: {
+        origin: 'http://127.0.0.1:12345',
+        'content-type': 'application/json',
+        authorization: `Bearer ${RELAY_TOKEN}`,
+      },
+      body: JSON.stringify({ id: 'c1', ts: '2026-12-17T00:00:00.000Z', chat: 'C', from: 'F', direction: 'in', text: 'cors' }),
+    });
+    assert.equal(post.status, 204);
+    assert.equal(post.headers.get('access-control-allow-origin'), '*');
+  });
+});

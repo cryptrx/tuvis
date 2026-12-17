@@ -136,21 +136,36 @@ export function startServer(options = {}) {
       const url = new URL(req.url, `http://${host}`);
       const path = url.pathname;
 
+      // MV3 content script'leri sayfa origin'iyle fetch yapar (CORS tabi). Relay
+      // yalnızca /relay/events için preflight'a izin verir; Bearer token zorunlu kalır.
+      // Loopback-only lab artefaktı: origin'ler rastgele port olduğundan `*` kullanılır.
+      const relayCors = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'authorization, content-type',
+        'access-control-allow-methods': 'POST, OPTIONS',
+        'access-control-max-age': '600',
+      };
+
       if (req.method === 'GET' && path === '/relay/health') {
         send(res, 200, { ok: true });
         return;
       }
 
+      if (req.method === 'OPTIONS' && path === '/relay/events') {
+        send(res, 204, undefined, relayCors);
+        return;
+      }
+
       if (req.method === 'POST' && path === '/relay/events') {
         if (!authOk(req)) {
-          send(res, 401, { error: 'unauthorized' });
+          send(res, 401, { error: 'unauthorized' }, relayCors);
           return;
         }
         let event;
         try {
           event = await readJson(req, res);
         } catch {
-          send(res, 400, { error: 'invalid json' });
+          send(res, 400, { error: 'invalid json' }, relayCors);
           return;
         }
 
@@ -166,7 +181,7 @@ export function startServer(options = {}) {
         appendFileSync(dataFile, `${JSON.stringify(record)}\n`, 'utf8');
         events.push(record);
         broadcast(record);
-        send(res, 204);
+        send(res, 204, undefined, relayCors);
         return;
       }
 
