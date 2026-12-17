@@ -244,3 +244,64 @@ test('CORS: OPTIONS /relay/events preflight 204 ve izin başlıkları; POST yan�
     assert.equal(post.headers.get('access-control-allow-origin'), '*');
   });
 });
+
+test('Stealth kapısı: stealth=false iken geçerli POST 204 ama kayıt yok; true olunca kaydedilir', async () => {
+  await withServer(async ({ base, dataFile }) => {
+    const off = await fetch(`${base}/api/toggle`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-panel-token': PANEL_TOKEN },
+      body: JSON.stringify({ stealth: false }),
+    });
+    assert.equal(off.status, 200);
+
+    const dropped = await postEvent(base, sampleEvent({ id: 'drop-1' }));
+    assert.equal(dropped.status, 204);
+    assert.equal(readLines(dataFile).length, 0);
+    let state = await fetch(`${base}/api/state`, { headers: { 'x-panel-token': PANEL_TOKEN } });
+    assert.equal((await state.json()).count, 0);
+
+    const on = await fetch(`${base}/api/toggle`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-panel-token': PANEL_TOKEN },
+      body: JSON.stringify({ stealth: true }),
+    });
+    assert.equal(on.status, 200);
+
+    const stored = await postEvent(base, sampleEvent({ id: 'keep-1' }));
+    assert.equal(stored.status, 204);
+    assert.equal(readLines(dataFile).length, 1);
+    state = await fetch(`${base}/api/state`, { headers: { 'x-panel-token': PANEL_TOKEN } });
+    assert.equal((await state.json()).count, 1);
+  });
+});
+
+test('Allowlist depolama filtresi: listede olmayan sohbet 204 ile düşer, listedeki kaydedilir', async () => {
+  await withServer(async ({ base, dataFile }) => {
+    const unauth = await fetch(`${base}/api/allowlist`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ allowlist: ['A'] }),
+    });
+    assert.equal(unauth.status, 401);
+
+    const set = await fetch(`${base}/api/allowlist`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-panel-token': PANEL_TOKEN },
+      body: JSON.stringify({ allowlist: [' İzinli Sohbet '] }),
+    });
+    assert.equal(set.status, 200);
+    assert.deepEqual(await set.json(), { allowlist: ['İzinli Sohbet'] });
+
+    const dropped = await postEvent(base, sampleEvent({ id: 'not-allowed', chat: 'Yasak Sohbet' }));
+    assert.equal(dropped.status, 204);
+    assert.equal(readLines(dataFile).length, 0);
+
+    const stored = await postEvent(base, sampleEvent({ id: 'allowed', chat: 'İzinli Sohbet' }));
+    assert.equal(stored.status, 204);
+    assert.equal(readLines(dataFile).length, 1);
+
+    const stateRes = await fetch(`${base}/api/state`, { headers: { 'x-panel-token': PANEL_TOKEN } });
+    assert.equal(stateRes.status, 200);
+    assert.deepEqual((await stateRes.json()).allowlist, ['İzinli Sohbet']);
+  });
+});

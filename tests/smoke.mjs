@@ -197,6 +197,24 @@ async function runScenario(chromium, { enabled, label }) {
     }
 
     const context = browser;
+    // Ağ gözlemi: loopback dışı bir origin'den yanıt alınırsa test başarısız olur.
+    const externalResponses = [];
+    const externalRequests = [];
+    const isExternalUrl = (rawUrl) => {
+      try {
+        const u = new URL(rawUrl);
+        return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname !== '127.0.0.1';
+      } catch {
+        return false;
+      }
+    };
+    context.on('request', (req) => {
+      if (isExternalUrl(req.url())) externalRequests.push(req.url());
+    });
+    context.on('response', (res) => {
+      if (isExternalUrl(res.url())) externalResponses.push(`${res.status()} ${res.url()}`);
+    });
+
     const page = await context.newPage();
     await page.goto(mockPage.url, { waitUntil: 'load' });
 
@@ -207,17 +225,9 @@ async function runScenario(chromium, { enabled, label }) {
       'mock sayfada [role="list"] chat listesi var',
     );
 
-    if (enabled) {
-      // İçerik betiğinin IndexedDB kuyruğunu açmasını bekle (async açılış).
-      await page.waitForFunction(async () => {
-        if (!indexedDB.databases) return false;
-        const dbs = await indexedDB.databases();
-        return dbs.some((d) => d.name === 'lab_helper_outbox');
-      }, null, { timeout: 3000 });
-    } else {
-      // Kapalıyken DB açılmaz; sabit kısa bekleme yeterli.
-      await sleep(100);
-    }
+    // Enjeksiyon marker'ı yukarıda doğrulandı; outbox artık chrome.storage.local
+    // olduğu için sayfa origin'inde açılacak bir DB yok. Kısa hazırlık beklemesi.
+    await sleep(100);
 
     const needle = `smoke-${enabled ? 'on' : 'off'}-${Date.now()}`;
     await page.fill('#message-input', needle);
@@ -261,6 +271,12 @@ async function runScenario(chromium, { enabled, label }) {
       assert.equal(after.count, 0, 'stealth kapalıyken hiç kayıt oluşmamalı');
       console.log(`${label}: PASS — count=${after.count} (değişmedi)`);
     }
+
+    assert.deepEqual(
+      externalResponses,
+      [],
+      `loopback dışı origin'den yanıt alınmamalı (denenen: ${JSON.stringify(externalRequests)})`,
+    );
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (mockPage) await mockPage.close().catch(() => {});

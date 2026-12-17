@@ -120,6 +120,7 @@ export function startServer(options = {}) {
   ensureParentDir(dataFile);
 
   let stealth = true;
+  let allowlist = [];
   const events = loadExisting(dataFile);
   const sseClients = new Set();
 
@@ -169,6 +170,13 @@ export function startServer(options = {}) {
           return;
         }
 
+        // Depolama kapısı: stealth kapalıysa veya allowlist dolu ve sohbet
+        // listede değilse doğrulanmış istek 204 döner ama kayıt yazılmaz/yayınlanmaz.
+        if (!stealth || (allowlist.length > 0 && !allowlist.includes(event.chat))) {
+          send(res, 204, undefined, relayCors);
+          return;
+        }
+
         const record = redact({
           ...event,
           id: event.id ?? createHash('sha256').update(JSON.stringify(event)).digest('hex').slice(0, 16),
@@ -204,7 +212,7 @@ export function startServer(options = {}) {
         }
 
         if (req.method === 'GET' && path === '/api/state') {
-          send(res, 200, { stealth, count: events.length, events });
+          send(res, 200, { stealth, allowlist, count: events.length, events });
           return;
         }
 
@@ -218,6 +226,23 @@ export function startServer(options = {}) {
           }
           stealth = Boolean(body.stealth);
           send(res, 200, { stealth });
+          return;
+        }
+
+        if (req.method === 'POST' && path === '/api/allowlist') {
+          let body;
+          try {
+            body = await readJson(req, res);
+          } catch {
+            send(res, 400, { error: 'invalid json' });
+            return;
+          }
+          if (!Array.isArray(body.allowlist) || !body.allowlist.every((x) => typeof x === 'string')) {
+            send(res, 400, { error: 'invalid allowlist' });
+            return;
+          }
+          allowlist = body.allowlist.map((x) => x.trim()).filter(Boolean);
+          send(res, 200, { allowlist });
           return;
         }
 

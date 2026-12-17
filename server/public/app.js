@@ -65,10 +65,13 @@
     return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text;
   }
 
+  function parseAllowlist(raw) {
+    return String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+  }
+
   function isAllowed(event) {
-    const raw = allowlist.value.trim();
-    if (!raw) return true;
-    const names = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    const names = parseAllowlist(allowlist.value);
+    if (!names.length) return true;
     return names.includes(event.chat);
   }
 
@@ -177,6 +180,7 @@
       const state = await res.json();
       stealthToggle.checked = Boolean(state.stealth);
       updateStealth(state.stealth);
+      allowlist.value = Array.isArray(state.allowlist) ? state.allowlist.join(', ') : '';
       setStatus('Stealth modu güncellendi.');
     } catch {
       stealthToggle.checked = !desired;
@@ -184,7 +188,23 @@
     }
   });
 
-  allowlist.addEventListener('input', renderAll);
+  allowlist.addEventListener('change', async () => {
+    const list = parseAllowlist(allowlist.value);
+    try {
+      const res = await api('/api/allowlist', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ allowlist: list }),
+      });
+      if (!res.ok) throw new Error('allowlist failed');
+      const state = await res.json();
+      allowlist.value = Array.isArray(state.allowlist) ? state.allowlist.join(', ') : '';
+      renderAll();
+      setStatus('Sunucu tarafı allowlist güncellendi.');
+    } catch {
+      setStatus('Allowlist güncellenemedi.');
+    }
+  });
 
   clearBtn.addEventListener('click', async () => {
     if (!window.confirm('Tüm kayıtlar silinecek. Emin misiniz?')) return;
@@ -210,6 +230,7 @@
       events = Array.isArray(state.events) ? state.events.slice() : [];
       stealthToggle.checked = Boolean(state.stealth);
       updateStealth(state.stealth);
+      allowlist.value = Array.isArray(state.allowlist) ? state.allowlist.join(', ') : '';
       renderAll();
       showDashboard();
       statStream.textContent = 'bağlanıyor…';

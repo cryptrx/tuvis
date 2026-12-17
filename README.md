@@ -93,8 +93,22 @@ komutu elle tekrar çalıştırabilirsiniz.
 - Panel: <http://127.0.0.1:8787/admin> (`LAB_PORT` kullandıysanız portu değiştirin)
 - Girişte `setup.sh` çıktısındaki **panel token**'ını girin. Token yalnızca
   `sessionStorage` içinde tutulur.
-- Panelden stealth toplayıcıyı açıp kapatabilir, canlı olayları (SSE `/events`)
-  izleyebilir, kayıtları temizleyebilir veya JSON/CSV dışa aktarabilirsiniz.
+- Panelden **stealth depolama kapısını** açıp kapatabilir, **sunucu tarafı
+  depolama filtresi** olan sohbet allowlist'ini ayarlayabilir, canlı olayları
+  (SSE `/events`) izleyebilir, kayıtları temizleyebilir veya JSON/CSV dışa
+  aktarabilirsiniz.
+- **Stealth kapısı davranışı:** Panelde stealth kapatıldığında (`stealth:false`)
+  `/relay/events` isteği auth ve gövde doğrulamasından geçer ve `204` döner;
+  ancak kayıt `events` listesine eklenmez, `capture.jsonl` dosyasına yazılmaz ve
+  SSE istemcilerine yayınlanmaz. Eklenti tarafında yakalama yine outbox'a
+  düşebilir; panel toggle'ı sunucu tarafı **depolama/dışa aktarma kapısıdır**.
+  Eklentinin `stealth-config.js` içindeki `enabled:false` ise tam yakalama
+  kapısıdır (içerik betiği hiç çalışmaz).
+- **Allowlist davranışı:** Paneldeki allowlist sunucu tarafında depolamayı
+  filtreler (`POST /api/allowlist`, `GET /api/state` içinde `allowlist`).
+  Liste boş değilse yalnızca listedeki `chat` değerine sahip olaylar saklanır;
+  diğerleri `204` ile yanıtlanır ama yazılmaz. Hem stealth hem allowlist
+  koşulu aynı anda sağlanmalıdır.
 - Sağlık kontrolü: `curl -s http://127.0.0.1:8787/relay/health` → `{"ok":true}`
 
 ## Test komutları
@@ -117,12 +131,14 @@ bitince siler.
 Eklentiyi kendi lab profilinizde yükledikten ve `https://web.whatsapp.com`
 sayfasını açtıktan sonra DevTools (F12) ile kontrol edin:
 
-- [ ] **Network'te harici istek yok:** Network sekmesinde filtreyi temizleyip
-      sayfayı yenileyin. Eklentinin ürettiği istekler yalnızca
-      `127.0.0.1:<port>/relay/events` (POST) olmalı; `clients2.google.com`,
-      `mixpanel`, `whatslly`, `tuvis` veya başka bir dış alana giden yeni istek
-      görünmemeli. `extension/js/stealth-config.js` içindeki `relayUrl` dışında
-      dış adres olmamalı.
+- [ ] **Harici istekler engellenir:** `manifest.json` içinde `update_url`
+      yoktur ve `host_permissions` yalnızca `http://127.0.0.1/*` ile sınırlıdır.
+      Eklentide korunan derlenmiş `extension/js/background.js` çalışma anında
+      harici adreslere (ör. `whatslly.com`, `jump.tuvis.com`) istek **denemeye**
+      çalışabilir; ancak host izni loopback dışına çıkmadığı için tarayıcı bu
+      istekleri engeller. Network sekmesinde başarılı (yanıt alan) dış alan
+      isteği görünmemelidir; laboratuvarın kendi ürettiği istekler yalnızca
+      `127.0.0.1:<port>/relay/events` (POST) olmalıdır.
 - [ ] **DOM'da yeni eleman yok:** Elements sekmesinde sayfa yüklendikten sonra
       yeni bir `<script>`, `<iframe>`, görünür düğüm, `data-*` işaretçisi veya
       enjekte edilmiş stil eklenmemeli. Yalnızca sayfanın kendi yapısı kalmalı;
@@ -131,11 +147,15 @@ sayfasını açtıktan sonra DevTools (F12) ile kontrol edin:
 - [ ] **Console boş:** Console sekmesinde eklentiden kaynaklanan hata, uyarı
       veya log satırı olmamalı (özel `console.log`/`console.debug` yok).
 - [ ] **İzinler dar:** `chrome://extensions` → Lab Helper → Details:
-      izinler yalnızca `storage`; site erişimi yalnızca `http://127.0.0.1/*`.
+      izinler yalnızca `storage`; `host_permissions` yalnızca
+      `http://127.0.0.1/*`; içerik betiği yalnızca
+      `https://web.whatsapp.com/*` üzerinde çalışır.
       `web_accessible_resources` boş, `all_frames` yok.
 - [ ] **Çalışma zamanı davranışı:** Stealth açıkken bir test mesajı relay'e
       düşer (`/api/state` sayacı artar) ve panelde görünür; panelden stealth
-      kapatıldığında yeni kayıt oluşmaz.
+      kapatıldığında istekler `204` dönse de sunucu yeni kayıt saklamaz, dosyaya
+      yazmaz ve yayınlamaz. Eklentideki outbox `chrome.storage.local` içindedir
+      (sayfa origin'inden görünmez).
 - [ ] **Jitter:** Kayıtların gönderim zamanları sabit aralıklı değil,
       `jitterMs: [200, 1500]` aralığında dağılmış olmalı.
 - [ ] **Token zorunlu:** Token'sız `POST /relay/events` isteği `401` döner.

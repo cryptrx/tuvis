@@ -14,12 +14,18 @@
   var jitter = (Array.isArray(cfg.jitterMs) && cfg.jitterMs.length === 2) ? cfg.jitterMs : [200, 1500];
   var allowlist = Array.isArray(cfg.allowlist) ? cfg.allowlist : [];
 
-  var DB_NAME = 'lab_helper_outbox';
-  var STORE = 'events';
-  var db = null;
+  // Outbox, sayfa origin'inden izole olan chrome.storage.local içinde tutulur.
+  // (Sayfa betikleri extension storage'ını göremez; IndexedDB kullanılmaz.)
+  var OUTBOX_PREFIX = 'outbox:';
   var inFlight = false;
   var retryTimer = null;
   var seen = (typeof WeakSet === 'function') ? new WeakSet() : null;
+
+  function storageArea() {
+    try {
+      return (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) || null;
+    } catch (e) { return null; }
+  }
 
   function jitterDelay() {
     var lo = Number(jitter[0]) || 0;
@@ -27,56 +33,52 @@
     return lo + Math.random() * Math.max(0, hi - lo);
   }
 
-  function openDb() {
-    return new Promise(function (resolve) {
-      try {
-        var req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = function () {
-          var d = req.result;
-          if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, { keyPath: 'key' });
-        };
-        req.onsuccess = function () { resolve(req.result); };
-        req.onerror = function () { resolve(null); };
-        req.onblocked = function () { resolve(null); };
-      } catch (e) { resolve(null); }
-    });
-  }
-
-  function txDone(tx, resolve) {
-    tx.oncomplete = function () { resolve(true); };
-    tx.onabort = function () { resolve(false); };
-    tx.onerror = function () { resolve(false); };
-  }
-
   function put(ev) {
-    if (!db) return Promise.resolve(false);
+    var area = storageArea();
+    if (!area) return Promise.resolve(false);
     return new Promise(function (resolve) {
       try {
-        var tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).put({ key: ev.id + '|' + ev.ts, ev: ev });
-        txDone(tx, resolve);
+        var key = OUTBOX_PREFIX + ev.id + '|' + ev.ts;
+        var items = {};
+        items[key] = { key: key, ev: ev };
+        area.set(items, function () {
+          try { resolve(!chrome.runtime.lastError); } catch (e) { resolve(false); }
+        });
       } catch (e) { resolve(false); }
     });
   }
 
   function all() {
-    if (!db) return Promise.resolve([]);
+    var area = storageArea();
+    if (!area) return Promise.resolve([]);
     return new Promise(function (resolve) {
       try {
-        var req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
-        req.onsuccess = function () { resolve(req.result || []); };
-        req.onerror = function () { resolve([]); };
+        area.get(null, function (items) {
+          var rows = [];
+          var err = false;
+          try { err = Boolean(chrome.runtime.lastError); } catch (e) { err = true; }
+          if (!err && items) {
+            for (var k in items) {
+              if (Object.prototype.hasOwnProperty.call(items, k) && k.indexOf(OUTBOX_PREFIX) === 0) {
+                var v = items[k];
+                if (v && v.ev) rows.push({ key: v.key || k, ev: v.ev });
+              }
+            }
+          }
+          resolve(rows);
+        });
       } catch (e) { resolve([]); }
     });
   }
 
   function del(key) {
-    if (!db) return Promise.resolve(false);
+    var area = storageArea();
+    if (!area) return Promise.resolve(false);
     return new Promise(function (resolve) {
       try {
-        var tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).delete(key);
-        txDone(tx, resolve);
+        area.remove(key, function () {
+          try { resolve(!chrome.runtime.lastError); } catch (e) { resolve(false); }
+        });
       } catch (e) { resolve(false); }
     });
   }
@@ -101,21 +103,24 @@
           return;
         }
         var row = rows[i++];
-        var p;
-        try {
-          p = fetch(relayUrl + '/relay/events', {
-            method: 'POST',
-            headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-            body: JSON.stringify(row.ev),
-            credentials: 'omit'
+        // Her gönderimden önce rastgele jitter (jitterMs aralığı) uygula.
+        setTimeout(function () {
+          var p;
+          try {
+            p = fetch(relayUrl + '/relay/events', {
+              method: 'POST',
+              headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+              body: JSON.stringify(row.ev),
+              credentials: 'omit'
+            });
+          } catch (e) { failed = true; sendNext(); return; }
+          Promise.resolve(p).then(function (res) {
+            return (res && (res.status === 204 || res.ok)) ? del(row.key) : false;
+          }).catch(function () { return false; }).then(function (deleted) {
+            if (!deleted) failed = true;
+            sendNext();
           });
-        } catch (e) { failed = true; sendNext(); return; }
-        Promise.resolve(p).then(function (res) {
-          return (res && (res.status === 204 || res.ok)) ? del(row.key) : false;
-        }).catch(function () { return false; }).then(function (deleted) {
-          if (!deleted) failed = true;
-          sendNext();
-        });
+        }, jitterDelay());
       }
       sendNext();
     }).catch(function () { inFlight = false; scheduleRetry(); });
@@ -205,8 +210,5 @@
   });
   observer.observe(document.documentElement || document, { childList: true, subtree: true });
 
-  openDb().then(function (database) {
-    db = database;
-    flush(); // önceki oturumdan kalan kuyruğu dene.
-  });
+  flush(); // önceki oturumdan kalan kuyruğu dene.
 })();
