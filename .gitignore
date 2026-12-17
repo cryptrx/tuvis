@@ -1,3 +1,6 @@
 server/data/capture.jsonl
 server/data/server.log
 server/data/server.pid
+server/data/settings.json
+server/data/audit.jsonl
+server/data/*.tmp
