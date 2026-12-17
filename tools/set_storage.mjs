@@ -2,7 +2,8 @@
 // LAB / PENTEST ARTEFAKTI. Harici bağımlılık yok: global fetch + WebSocket (Node 22+).
 // Kullanım: node tools/set_storage.mjs   (CDP_URL ile CDP uç noktası değiştirilebilir)
 const CDP_URL = (process.env.CDP_URL || 'http://127.0.0.1:9222').replace(/\/$/, '');
-const BASE_URL = 'http://127.0.0.1:8787';
+// setup.sh LAB_PORT ile başka port kullanıyorsa LAB_BASE_URL ile geçirir.
+const BASE_URL = (process.env.LAB_BASE_URL || 'http://127.0.0.1:8787').replace(/\/$/, '');
 
 async function listTargets() {
   const res = await fetch(`${CDP_URL}/json/list`);
