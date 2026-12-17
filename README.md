@@ -149,7 +149,7 @@ sayfasını açtıktan sonra DevTools (F12) ile kontrol edin:
 - [ ] **İzinler dar:** `chrome://extensions` → Lab Helper → Details:
       izinler yalnızca `storage`; `host_permissions` yalnızca
       `http://127.0.0.1/*`; içerik betiği yalnızca
-      `https://web.whatsapp.com/*` üzerinde çalışır.
+      `https://*.whatsapp.com/*` üzerinde çalışır (web + beta/alternatif subdomain).
       `web_accessible_resources` boş, `all_frames` yok.
 - [ ] **Çalışma zamanı davranışı:** Stealth açıkken bir test mesajı relay'e
       düşer (`/api/state` sayacı artar) ve panelde görünür; panelden stealth

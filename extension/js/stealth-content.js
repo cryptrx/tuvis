@@ -210,5 +210,9 @@
   });
   observer.observe(document.documentElement || document, { childList: true, subtree: true });
 
+  // İlk tarama: sayfa yüklendiğinde DOM'da zaten bulunan mesajları da yakala
+  // (observer yalnızca sonradan eklenen düğümleri görür; seen WeakSet tekrarı önler).
+  try { handle(document.documentElement || document); } catch (e) { /* sessiz */ }
+
   flush(); // önceki oturumdan kalan kuyruğu dene.
 })();
