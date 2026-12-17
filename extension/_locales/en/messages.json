@@ -1,0 +1,8 @@
+{
+   "app_description": {
+      "message": "Create leads, view contact details and automatically sync chats into Microsoft Dynamics 365."
+   },
+   "app_name": {
+      "message": "tuvis for WhatsApp and Dynamics 365 CRM"
+   }
+}
