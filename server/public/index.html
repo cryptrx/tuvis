@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tuvis Lab — Yönetim Paneli</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
@@ -25,39 +26,174 @@
   </section>
 
   <main id="dashboard" hidden>
+    <nav class="tabs" role="tablist" aria-label="Panel bölümleri">
+      <button type="button" class="tab active" data-tab="overview" role="tab" aria-selected="true">Genel bakış</button>
+      <button type="button" class="tab" data-tab="events" role="tab" aria-selected="false">Olaylar</button>
+      <button type="button" class="tab" data-tab="dlp" role="tab" aria-selected="false">DLP</button>
+      <button type="button" class="tab" data-tab="settings" role="tab" aria-selected="false">Ayarlar</button>
+      <button type="button" class="tab" data-tab="audit" role="tab" aria-selected="false">Denetim</button>
+    </nav>
+
     <section class="cards">
       <div class="card stat"><span class="label">Stealth modu</span><strong id="stat-stealth">—</strong></div>
       <div class="card stat"><span class="label">Kayıt sayısı</span><strong id="stat-count">0</strong></div>
+      <div class="card stat"><span class="label">Riskli (DLP)</span><strong id="stat-flagged">0</strong></div>
+      <div class="card stat"><span class="label">Sohbet</span><strong id="stat-chats">0</strong></div>
       <div class="card stat"><span class="label">Canlı akış</span><strong id="stat-stream">bağlanıyor…</strong></div>
       <div class="card stat"><span class="label">Son iletim</span><strong id="stat-last">—</strong></div>
+      <div class="card stat"><span class="label">Sürüm / Uptime</span><strong id="stat-health">—</strong></div>
+      <div class="card stat"><span class="label">Bellek (RSS)</span><strong id="stat-memory">—</strong></div>
     </section>
 
-    <section class="card controls">
-      <label class="toggle">
-        <input type="checkbox" id="stealth-toggle">
-        <span>Stealth mod (sunucu tarafı depolama kapısı)</span>
-      </label>
-      <label for="allowlist">Sunucu tarafı depolama filtresi — sohbet allowlist'i (virgülle ayırın, boş = tümü)</label>
-      <input id="allowlist" type="text" placeholder="örn. Aile, İş Grubu">
-      <div class="actions">
-        <button id="clear-btn" type="button" class="danger">Veriyi temizle</button>
-        <button id="export-json-btn" type="button">JSON indir</button>
-        <button id="export-csv-btn" type="button">CSV indir</button>
-      </div>
-      <p id="status" class="status" role="status"></p>
-    </section>
+    <p id="status" class="status card" role="status"></p>
 
-    <section class="card">
-      <h2>Canlı yakalama akışı</h2>
-      <div class="table-wrap">
-        <table id="capture-table">
-          <thead>
-            <tr><th>Zaman</th><th>Sohbet</th><th>Yön</th><th>Metin</th></tr>
-          </thead>
-          <tbody id="capture-body"></tbody>
+    <!-- ================= Genel bakış ================= -->
+    <section id="tab-overview" class="tab-panel">
+      <section class="card">
+        <h2>Risk dağılımı</h2>
+        <div id="risk-breakdown" class="risk-grid"></div>
+      </section>
+      <section class="card">
+        <h2>Son 24 saat (saatlik)</h2>
+        <div id="hourly-chart" class="bars" role="img" aria-label="Saatlik olay grafiği"></div>
+      </section>
+      <section class="card">
+        <h2>En aktif sohbetler</h2>
+        <table>
+          <thead><tr><th>Sohbet</th><th>Kayıt</th></tr></thead>
+          <tbody id="top-chats-body"></tbody>
         </table>
-      </div>
-      <p id="empty" class="empty">Henüz kayıt yok.</p>
+        <p id="top-chats-empty" class="empty">Henüz sohbet verisi yok.</p>
+      </section>
+      <section class="card">
+        <h2>Yön dağılımı</h2>
+        <p id="direction-summary" class="muted">—</p>
+      </section>
+    </section>
+
+    <!-- ================= Olaylar ================= -->
+    <section id="tab-events" class="tab-panel" hidden>
+      <section class="card controls">
+        <h2>Olay filtreleri</h2>
+        <div class="filters">
+          <input id="filter-q" type="text" placeholder="metin / sohbet / gönderen ara">
+          <input id="filter-chat" type="text" placeholder="sohbet adı (tam)">
+          <select id="filter-direction" aria-label="Yön">
+            <option value="">tüm yönler</option>
+            <option value="in">in</option>
+            <option value="out">out</option>
+          </select>
+          <select id="filter-risk" aria-label="Risk seviyesi">
+            <option value="">tüm riskler</option>
+            <option value="none">none</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+          <label class="toggle"><input type="checkbox" id="filter-flagged"><span>sadece riskli</span></label>
+        </div>
+        <div class="actions">
+          <button id="apply-filters-btn" type="button">Filtrele</button>
+          <button id="reset-filters-btn" type="button">Sıfırla</button>
+          <button id="export-json-btn" type="button">JSON indir</button>
+          <button id="export-csv-btn" type="button">CSV indir</button>
+        </div>
+        <p id="events-summary" class="muted">—</p>
+      </section>
+
+      <section class="card">
+        <h2>Yakalanan olaylar</h2>
+        <div class="table-wrap">
+          <table id="capture-table">
+            <thead>
+              <tr><th>Zaman</th><th>Sohbet</th><th>Yön</th><th>Risk</th><th>Metin</th><th>İşlem</th></tr>
+            </thead>
+            <tbody id="capture-body"></tbody>
+          </table>
+        </div>
+        <p id="empty" class="empty">Henüz kayıt yok.</p>
+        <div class="actions pager">
+          <button id="prev-page-btn" type="button">← Önceki</button>
+          <span id="page-info" class="muted">—</span>
+          <button id="next-page-btn" type="button">Sonraki →</button>
+        </div>
+      </section>
+    </section>
+
+    <!-- ================= DLP ================= -->
+    <section id="tab-dlp" class="tab-panel" hidden>
+      <section class="card controls">
+        <h2>DLP kuralları</h2>
+        <p>Metin, kart numarası (Luhn), TCKN, IBAN, e-posta, telefon, kısaltılmış/şüpheli bağlantı ve anahtar kelimelere göre taranır. Eşleşen ham değerler saklanmaz; yalnızca tür ve adet raporlanır.</p>
+        <label class="toggle"><input type="checkbox" id="dlp-enabled"><span>DLP taraması açık</span></label>
+        <label for="dlp-mode">Mod</label>
+        <select id="dlp-mode">
+          <option value="monitor">monitor (işaretle, sakla)</option>
+          <option value="quarantine">quarantine (riskliyi saklama)</option>
+        </select>
+        <label for="dlp-keywords">Anahtar kelimeler (virgülle ayırın)</label>
+        <input id="dlp-keywords" type="text" placeholder="örn. gizli, proje-x, müşteri-listesi">
+        <div class="actions">
+          <button id="dlp-save-btn" type="button">DLP ayarlarını kaydet</button>
+        </div>
+      </section>
+      <section class="card">
+        <h2>DLP uyarıları</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Zaman</th><th>Sohbet</th><th>Seviye</th><th>Bulgu</th><th>Metin</th></tr></thead>
+            <tbody id="dlp-alerts-body"></tbody>
+          </table>
+        </div>
+        <p id="dlp-alerts-empty" class="empty">DLP uyarısı yok.</p>
+      </section>
+    </section>
+
+    <!-- ================= Ayarlar ================= -->
+    <section id="tab-settings" class="tab-panel" hidden>
+      <section class="card controls">
+        <h2>Depolama ve gizlilik</h2>
+        <label class="toggle">
+          <input type="checkbox" id="stealth-toggle">
+          <span>Stealth mod (sunucu tarafı depolama kapısı)</span>
+        </label>
+        <label for="allowlist">Sunucu tarafı depolama filtresi — sohbet allowlist'i (virgülle ayırın, boş = tümü)</label>
+        <input id="allowlist" type="text" placeholder="örn. Aile, İş Grubu">
+      </section>
+      <section class="card controls">
+        <h2>Saklama politikası</h2>
+        <label for="retention-days">Saklama süresi (gün, 0 = sınırsız)</label>
+        <input id="retention-days" type="number" min="0" max="3650" step="1" value="30">
+        <label for="max-events">Maksimum olay sayısı (10–100000)</label>
+        <input id="max-events" type="number" min="10" max="100000" step="1" value="5000">
+        <div class="actions">
+          <button id="retention-save-btn" type="button">Saklama politikasını kaydet</button>
+        </div>
+        <p id="retention-info" class="muted">—</p>
+      </section>
+      <section class="card controls">
+        <h2>Tehlikeli işlem</h2>
+        <div class="actions">
+          <button id="clear-btn" type="button" class="danger">Tüm kayıtları temizle</button>
+        </div>
+      </section>
+    </section>
+
+    <!-- ================= Denetim ================= -->
+    <section id="tab-audit" class="tab-panel" hidden>
+      <section class="card">
+        <h2>Denetim kaydı (audit log)</h2>
+        <div class="actions">
+          <button id="audit-refresh-btn" type="button">Yenile</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Zaman</th><th>İşlem</th><th>Detay</th></tr></thead>
+            <tbody id="audit-body"></tbody>
+          </table>
+        </div>
+        <p id="audit-empty" class="empty">Denetim kaydı yok.</p>
+      </section>
     </section>
   </main>
 

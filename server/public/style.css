@@ -93,3 +93,45 @@ th { color: var(--muted); font-weight: 600; }
 td.time { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 td.text { max-width: 560px; word-break: break-word; }
 .empty { text-align: center; margin-top: 14px; }
+
+/* ---- v2 panel: sekmeler, filtreler, risk, grafikler ---- */
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px 0; }
+.tab { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-color: transparent; background: transparent; color: var(--muted); }
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--text); border-color: var(--line); border-bottom-color: var(--panel); background: var(--panel); }
+.tab-panel[hidden] { display: none; }
+
+select, input[type="number"] {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0e131b;
+  color: var(--text);
+  font: inherit;
+}
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.filters input[type="text"] { max-width: 260px; }
+.filters .toggle { margin-bottom: 0; }
+.muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+button.small { padding: 4px 10px; font-size: 12px; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.pager { align-items: center; }
+
+.risk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.risk-card { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.risk-card span { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.risk-card strong { font-size: 22px; }
+.risk-high { border-color: #ff6b6b55; }
+.risk-high strong, td.risk-high { color: var(--danger); }
+.risk-medium { border-color: #ffd43b55; }
+.risk-medium strong, td.risk-medium { color: #ffd43b; }
+.risk-low { border-color: #4ea1ff55; }
+.risk-low strong, td.risk-low { color: var(--accent); }
+.risk-none strong, td.risk-none { color: var(--ok); }
+
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 96px; padding: 6px 0; }
+.bars .bar { flex: 1; min-height: 2px; background: var(--accent); border-radius: 2px 2px 0 0; opacity: .8; }
+.bars .bar:hover { opacity: 1; }
+
+td.action { white-space: nowrap; }

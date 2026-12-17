@@ -98,3 +98,23 @@ test('Statik routelar Task 2 sözleşmesini bozmuyor', async () => {
     assert.equal((await ok.json()).stealth, true);
   });
 });
+
+test('Panel v2: DLP, ayarlar, olay filtresi ve denetim öğeleri HTML\'de var', async () => {
+  await withServer(async ({ base }) => {
+    const html = await (await fetch(`${base}/admin`)).text();
+    for (const id of [
+      'stat-flagged', 'stat-chats', 'risk-breakdown', 'hourly-chart', 'top-chats-body',
+      'filter-q', 'filter-chat', 'filter-risk', 'filter-direction', 'filter-flagged',
+      'prev-page-btn', 'next-page-btn', 'dlp-enabled', 'dlp-mode', 'dlp-keywords',
+      'dlp-save-btn', 'dlp-alerts-body', 'retention-days', 'max-events',
+      'retention-save-btn', 'audit-body', 'audit-refresh-btn',
+    ]) {
+      assert.ok(html.includes(`id="${id}"`), `${id} öğesi var`);
+    }
+    const js = await (await fetch(`${base}/admin/app.js`)).text();
+    for (const endpoint of ['/api/events', '/api/dlp', '/api/dlp/alerts', '/api/retention', '/api/audit', '/api/export']) {
+      assert.ok(js.includes(endpoint), `app.js ${endpoint} çağırıyor`);
+    }
+    assert.ok(!js.includes('innerHTML'), 'innerHTML kullanılmıyor (XSS güvenli)');
+  });
+});
