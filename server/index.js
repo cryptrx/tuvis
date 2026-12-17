@@ -11,6 +11,16 @@ const BEARER_VALUE = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 // import.meta.url -> modül dizini (node:path kullanmadan, harici bağımlılık yok).
 const repoRoot = decodeURIComponent(import.meta.url.replace(/^file:\/\//, '')).replace(/\/server\/index\.js$/, '');
 const DEFAULT_DATA_FILE = `${repoRoot}/server/data/capture.jsonl`;
+const PUBLIC_DIR = `${repoRoot}/server/public`;
+
+// Yalnızca bilinen statik dosyalar; /admin/<rastgele> public dizin dışına çıkamaz.
+const STATIC_FILES = {
+  '/admin': ['index.html', 'text/html; charset=utf-8'],
+  '/admin/': ['index.html', 'text/html; charset=utf-8'],
+  '/admin/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/admin/app.js': ['app.js', 'application/javascript; charset=utf-8'],
+  '/admin/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
 
 /** Token benzeri alanları ve Bearer değerlerini maskeler. */
 function redact(value) {
@@ -217,6 +227,30 @@ export function startServer(options = {}) {
           }
           return;
         }
+      }
+
+      // Yönetim paneli: statik dosyalar, yalnızca /admin altı ve allowlist.
+      // URL normalizasyonu ".." segmentlerini çözdüğü için ham path'i de denetle.
+      if (req.method === 'GET' && (path === '/admin' || path.startsWith('/admin/'))) {
+        if (/%2e|%2f|%5c|\.\.|\\/i.test(req.url || '')) {
+          send(res, 403, { error: 'forbidden' });
+          return;
+        }
+        const entry = STATIC_FILES[path];
+        if (!entry) {
+          send(res, 404, { error: 'not found' });
+          return;
+        }
+        try {
+          const body = readFileSync(`${PUBLIC_DIR}/${entry[0]}`);
+          send(res, 200, body, {
+            'content-type': entry[1],
+            'x-content-type-options': 'nosniff',
+          }, true);
+        } catch {
+          send(res, 404, { error: 'not found' });
+        }
+        return;
       }
 
       send(res, 404, { error: 'not found' });

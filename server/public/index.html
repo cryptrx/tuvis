@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tuvis Lab — Yönetim Paneli</title>
+  <link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Tuvis Lab <span>— Yönetim Paneli</span></h1>
+    <span class="badge">LAB / PENTEST ARTEFAKTI · yalnızca loopback</span>
+  </header>
+
+  <!-- Panel token girişi: yalnızca bu oturum için saklanır. -->
+  <section id="login" class="card">
+    <h2>Panel erişimi</h2>
+    <p>API istekleri için panel token'ını girin. Token yalnızca <code>sessionStorage</code> içinde tutulur.</p>
+    <form id="login-form">
+      <label for="panel-token">Panel token</label>
+      <input id="panel-token" type="password" autocomplete="off" placeholder="panel token">
+      <button type="submit">Giriş</button>
+    </form>
+    <p id="login-error" class="error" role="alert" hidden></p>
+  </section>
+
+  <main id="dashboard" hidden>
+    <section class="cards">
+      <div class="card stat"><span class="label">Stealth modu</span><strong id="stat-stealth">—</strong></div>
+      <div class="card stat"><span class="label">Kayıt sayısı</span><strong id="stat-count">0</strong></div>
+      <div class="card stat"><span class="label">Canlı akış</span><strong id="stat-stream">bağlanıyor…</strong></div>
+      <div class="card stat"><span class="label">Son iletim</span><strong id="stat-last">—</strong></div>
+    </section>
+
+    <section class="card controls">
+      <label class="toggle">
+        <input type="checkbox" id="stealth-toggle">
+        <span>Stealth mod (gizli toplama)</span>
+      </label>
+      <label for="allowlist">Sohbet allowlist'i (virgülle ayırın, boş = tümü)</label>
+      <input id="allowlist" type="text" placeholder="örn. Aile, İş Grubu">
+      <div class="actions">
+        <button id="clear-btn" type="button" class="danger">Veriyi temizle</button>
+        <button id="export-json-btn" type="button">JSON indir</button>
+        <button id="export-csv-btn" type="button">CSV indir</button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>Canlı yakalama akışı</h2>
+      <div class="table-wrap">
+        <table id="capture-table">
+          <thead>
+            <tr><th>Zaman</th><th>Sohbet</th><th>Yön</th><th>Metin</th></tr>
+          </thead>
+          <tbody id="capture-body"></tbody>
+        </table>
+      </div>
+      <p id="empty" class="empty">Henüz kayıt yok.</p>
+    </section>
+  </main>
+
+  <script src="/admin/app.js" defer></script>
+</body>
+</html>
