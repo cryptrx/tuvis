@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -105,6 +106,17 @@ func (a *API) routes() {
 	m.HandleFunc("DELETE /api/automation/rules/{id}", a.auth(a.deleteRule))
 	m.HandleFunc("GET /api/automation/log", a.auth(a.listAutomationLog))
 	m.HandleFunc("POST /api/automation/rules/{id}/test", a.auth(a.testRule))
+
+	// incidents (güvenlik olayları)
+	m.HandleFunc("GET /api/incidents", a.auth(a.listIncidents))
+	m.HandleFunc("POST /api/incidents", a.auth(a.createIncident))
+	m.HandleFunc("GET /api/incidents/{id}", a.auth(a.getIncident))
+	m.HandleFunc("PUT /api/incidents/{id}", a.auth(a.updateIncident))
+	m.HandleFunc("DELETE /api/incidents/{id}", a.auth(a.deleteIncident))
+
+	// channels (kanal merkezi + webhook'lar)
+	m.HandleFunc("GET /api/channels", a.auth(a.channels))
+	m.HandleFunc("POST /api/channels/telegram/webhook", a.telegramWebhook)
 
 	// ingest & dlp & settings & export & seed
 	m.HandleFunc("POST /api/ingest", a.ingest)
@@ -253,6 +265,240 @@ func (a *API) meta(w http.ResponseWriter, r *http.Request) {
 		"caseStatuses":  []string{"open", "pending", "closed"},
 		"riskLevels":    []string{"none", "low", "medium", "high"},
 	})
+}
+
+func channelList() []map[string]string {
+	out := []map[string]string{}
+	order := []string{"whatsapp", "telegram", "imessage", "wechat", "line", "signal", "slack", "teams", "sms", "rcs", "email", "call", "web"}
+	for _, id := range order {
+		out = append(out, map[string]string{"id": id, "label": models.ChannelLabel(id)})
+	}
+	return out
+}
+
+// ---------- channels ----------
+
+func (a *API) channels(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.Store.ChannelStats()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": stats, "total": len(stats)})
+}
+
+// telegramWebhook — Telegram Bot API webhook alıcısı (kanal: telegram).
+// TELEGRAM_WEBHOOK_SECRET tanımlıysa X-Telegram-Bot-Api-Secret-Token başlığı zorunludur.
+func (a *API) telegramWebhook(w http.ResponseWriter, r *http.Request) {
+	if secret := os.Getenv("TELEGRAM_WEBHOOK_SECRET"); secret != "" {
+		if r.Header.Get("X-Telegram-Bot-Api-Secret-Token") != secret {
+			writeErr(w, 401, "unauthorized")
+			return
+		}
+	}
+	var upd struct {
+		Message *struct {
+			MessageID int64  `json:"message_id"`
+			Date      int64  `json:"date"`
+			Text      string `json:"text"`
+			Caption   string `json:"caption"`
+			Chat      struct {
+				ID        int64  `json:"id"`
+				Type      string `json:"type"`
+				Title     string `json:"title"`
+				Username  string `json:"username"`
+				FirstName string `json:"first_name"`
+				LastName  string `json:"last_name"`
+			} `json:"chat"`
+			From struct {
+				ID        int64  `json:"id"`
+				Username  string `json:"username"`
+				FirstName string `json:"first_name"`
+				LastName  string `json:"last_name"`
+			} `json:"from"`
+		} `json:"message"`
+		EditedMessage *struct {
+			MessageID int64  `json:"message_id"`
+			Date      int64  `json:"date"`
+			Text      string `json:"text"`
+			Chat      struct {
+				ID        int64  `json:"id"`
+				Title     string `json:"title"`
+				Username  string `json:"username"`
+				FirstName string `json:"first_name"`
+				LastName  string `json:"last_name"`
+			} `json:"chat"`
+			From struct {
+				ID        int64  `json:"id"`
+				Username  string `json:"username"`
+				FirstName string `json:"first_name"`
+				LastName  string `json:"last_name"`
+			} `json:"from"`
+		} `json:"edited_message"`
+		ChannelPost *struct {
+			MessageID int64  `json:"message_id"`
+			Date      int64  `json:"date"`
+			Text      string `json:"text"`
+			Chat      struct {
+				ID    int64  `json:"id"`
+				Title string `json:"title"`
+			} `json:"chat"`
+		} `json:"channel_post"`
+	}
+	if !readBody(w, r, &upd) {
+		return
+	}
+	chatID := int64(0)
+	msgID := int64(0)
+	chatName, sender, text := "", "", ""
+	date := time.Now().Unix()
+	if m := upd.Message; m != nil {
+		chatID, msgID, date = m.Chat.ID, m.MessageID, m.Date
+		chatName = telegramChatName(m.Chat.Title, m.Chat.Username, m.Chat.FirstName, m.Chat.LastName, m.Chat.ID)
+		sender = telegramPerson(m.From.FirstName, m.From.LastName, m.From.Username, m.From.ID)
+		text = m.Text
+		if text == "" {
+			text = m.Caption
+		}
+	} else if m := upd.EditedMessage; m != nil {
+		chatID, msgID, date = m.Chat.ID, m.MessageID, m.Date
+		chatName = telegramChatName(m.Chat.Title, m.Chat.Username, m.Chat.FirstName, m.Chat.LastName, m.Chat.ID)
+		sender = telegramPerson(m.From.FirstName, m.From.LastName, m.From.Username, m.From.ID)
+		text = m.Text
+	} else if p := upd.ChannelPost; p != nil {
+		chatID, msgID, date = p.Chat.ID, p.MessageID, p.Date
+		chatName = p.Chat.Title
+		if chatName == "" {
+			chatName = fmt.Sprintf("tg-%d", p.Chat.ID)
+		}
+		sender = chatName
+		text = p.Text
+	}
+	if text == "" || chatID == 0 {
+		// Bot'un anlayamayacağı güncelleme (üye değişimi vb.) — yine de 200 dön.
+		writeJSON(w, 200, map[string]any{"ok": true, "skipped": true})
+		return
+	}
+	ev := models.IngestEvent{
+		ID:        fmt.Sprintf("tg-%d-%d", chatID, msgID),
+		TS:        time.Unix(date, 0).UTC().Format(time.RFC3339),
+		Chat:      chatName,
+		Channel:   "telegram",
+		From:      sender,
+		Direction: "in",
+		Text:      text,
+		Source:    "telegram",
+	}
+	res, err := a.Store.IngestEvent(ev)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "created": res.Created, "duplicate": res.Duplicate, "conversationId": res.ConvID})
+}
+
+func telegramChatName(title, username, first, last string, id int64) string {
+	if title != "" {
+		return title
+	}
+	if username != "" {
+		return "@" + username
+	}
+	name := strings.TrimSpace(first + " " + last)
+	if name != "" {
+		return name
+	}
+	return fmt.Sprintf("tg-%d", id)
+}
+
+func telegramPerson(first, last, username string, id int64) string {
+	name := strings.TrimSpace(first + " " + last)
+	if name != "" {
+		return name
+	}
+	if username != "" {
+		return "@" + username
+	}
+	return fmt.Sprintf("tg-%d", id)
+}
+
+// ---------- incidents ----------
+
+func (a *API) listIncidents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	items, err := a.Store.ListIncidents(q.Get("status"), q.Get("severity"), q.Get("channel"), q.Get("q"), limit)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+}
+
+func (a *API) createIncident(w http.ResponseWriter, r *http.Request) {
+	var in models.Incident
+	if !readBody(w, r, &in) {
+		return
+	}
+	out, err := a.Store.CreateIncident(in)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 201, out)
+}
+
+func (a *API) getIncident(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	in, err := a.Store.GetIncident(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, 404, "not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, in)
+}
+
+func (a *API) updateIncident(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	var in models.Incident
+	if !readBody(w, r, &in) {
+		return
+	}
+	out, err := a.Store.UpdateIncident(id, in)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, 404, "not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) deleteIncident(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	if err := a.Store.DeleteIncident(id); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 204, nil)
 }
 
 func (a *API) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -449,7 +695,7 @@ func (a *API) deleteCompany(w http.ResponseWriter, r *http.Request) {
 // ---------- conversations & messages ----------
 
 func (a *API) listConversations(w http.ResponseWriter, r *http.Request) {
-	out, err := a.Store.ListConversations(r.URL.Query().Get("q"))
+	out, err := a.Store.ListConversationsByChannel(r.URL.Query().Get("channel"), r.URL.Query().Get("q"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -520,7 +766,7 @@ func (a *API) listMessages(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	f := store.MessageFilter{
-		Q: q.Get("q"), Chat: q.Get("chat"), Direction: q.Get("direction"),
+		Q: q.Get("q"), Chat: q.Get("chat"), Channel: q.Get("channel"), Direction: q.Get("direction"),
 		Risk: q.Get("risk"), Flagged: q.Get("flagged") == "1" || q.Get("flagged") == "true",
 		Limit: limit, Offset: offset, After: q.Get("after"),
 	}

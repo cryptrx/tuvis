@@ -364,3 +364,93 @@ func LevelRank(level string) int {
 	}
 	return 0
 }
+
+// ExtractHosts — metindeki URL adaylarının host'larını (küçük harf) döndürür.
+func ExtractHosts(text string) []string {
+	withoutEmails := reEmail.ReplaceAllString(text, " ")
+	cands := reURLCand.FindAllString(withoutEmails, -1)
+	seen := map[string]bool{}
+	var hosts []string
+	for _, raw := range cands {
+		withScheme := raw
+		if !reScheme.MatchString(withScheme) {
+			withScheme = "http://" + withScheme
+		}
+		rest := withScheme
+		if idx := strings.Index(rest, "://"); idx >= 0 {
+			rest = rest[idx+3:]
+		}
+		authority := rest
+		if idx := strings.IndexAny(rest, "/?#"); idx >= 0 {
+			authority = rest[:idx]
+		}
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			authority = authority[at+1:]
+		}
+		host := authority
+		if idx := strings.Index(host, ":"); idx >= 0 {
+			host = host[:idx]
+		}
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		hosts = append(hosts, host)
+	}
+	return hosts
+}
+
+// MatchHost — host, desenle eşleşiyor mu (tam eşleşme veya *.alanadi.com joker).
+func MatchHost(host, pattern string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	pattern = strings.ToLower(strings.TrimSpace(pattern))
+	pattern = strings.TrimPrefix(pattern, "*.")
+	if host == pattern {
+		return true
+	}
+	return strings.HasSuffix(host, "."+pattern)
+}
+
+// ScanURLPolicy — metindeki URL'ler politikayı ihlal ediyor mu?
+// Dönen: ihlal var mı, ihlal eden host'lar, gerekçe (blocked | not_allowed).
+func ScanURLPolicy(text string, p models.URLPolicy) (bool, []string, string) {
+	if !p.Enabled {
+		return false, nil, ""
+	}
+	hosts := ExtractHosts(text)
+	if len(hosts) == 0 {
+		return false, nil, ""
+	}
+	var blocked []string
+	for _, h := range hosts {
+		for _, b := range p.Blocklist {
+			if MatchHost(h, b) {
+				blocked = append(blocked, h)
+				break
+			}
+		}
+	}
+	if len(blocked) > 0 {
+		return true, blocked, "blocked"
+	}
+	if len(p.Allowlist) > 0 {
+		var notAllowed []string
+		for _, h := range hosts {
+			ok := false
+			for _, a := range p.Allowlist {
+				if MatchHost(h, a) {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				notAllowed = append(notAllowed, h)
+			}
+		}
+		if len(notAllowed) > 0 {
+			return true, notAllowed, "not_allowed"
+		}
+	}
+	return false, nil, ""
+}

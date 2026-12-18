@@ -113,9 +113,23 @@ func (a *API) seed(w http.ResponseWriter, r *http.Request) {
 			Conditions: models.RuleCond{Keywords: []string{"toplantı", "görüşme", "demo"}},
 			Actions:    []models.Action{{Type: "add_tag", Value: "toplanti-istedi"}, {Type: "move_deal_stage", Stage: "qualified", Subject: "Demo talebi"}}},
 	}
+	rules = append(rules, models.AutomationRule{
+		Name: "Yüksek risk → olay + görev", Enabled: true, Trigger: "risk_detected",
+		Conditions: models.RuleCond{MinRisk: "high"},
+		Actions: []models.Action{
+			{Type: "create_incident", Subject: "Yüksek risk incelemesi", Priority: "high"},
+			{Type: "create_task", Subject: "Riskli mesajı incele", DueHours: 8, Priority: "high"},
+		},
+	})
 	for _, r := range rules {
 		a.Store.CreateRule(r)
 	}
+	// URL politikası örneği: kısaltıcı ve riskli TLD'leri işaretle.
+	cur := a.Store.GetSettings()
+	cur.URLPolicy = models.URLPolicy{Enabled: true, Action: "flag", Blocklist: []string{"bit.ly", "*.zip", "*.top"}}
+	cur.AutoIncidentRisk = "medium"
+	cur.Company = "Tuvis Lab CRM"
+	a.Store.SaveSettings(cur)
 	// Mesajlar: son 14 güne yayılmış örnek konuşmalar (DLP örnekleri dahil).
 	chats := []struct {
 		chat string
@@ -170,6 +184,24 @@ func (a *API) seed(w http.ResponseWriter, r *http.Request) {
 			}
 			a.Store.IngestEvent(ev)
 		}
+	}
+	// Telegram örnekleri (çok kanal gösterimi)
+	tgSamples := []struct{ chat, from, text string }{
+		{"Telegram Destek", "Deniz", "Merhaba, ürün lisansı hakkında bilgi alabilir miyim?"},
+		{"Telegram Destek", "Destek", "Elbette, hangi paketle ilgileniyorsunuz?"},
+		{"Telegram Destek", "Deniz", "Kurumsal paket için teklif alabilir miyim?"},
+	}
+	for i, m := range tgSamples {
+		t := nowT.AddDate(0, 0, -(i + 1)).Add(time.Duration(i+10) * time.Hour)
+		dir := "in"
+		if i%2 == 1 {
+			dir = "out"
+		}
+		a.Store.IngestEvent(models.IngestEvent{
+			ID: fmt.Sprintf("seed-tg-%d", i+1), TS: t.UTC().Format(time.RFC3339),
+			Chat: m.chat, Channel: "telegram", From: m.from, Direction: dir, Text: m.text, Source: "telegram",
+		})
+		seq++
 	}
 	writeJSON(w, 200, map[string]any{"seeded": true, "contacts": len(contactIDs), "messages": seq})
 }

@@ -240,9 +240,10 @@
       { label: 'Açık görev', value: k.openTasks, icon: '✅', sub: k.overdueTasks ? `${k.overdueTasks} gecikmiş` : 'gecikme yok' },
       { label: 'Açık vaka', value: k.openCases, icon: '🎫', sub: 'destek' },
       { label: 'DLP uyarısı', value: k.flaggedTotal, icon: '🛡️', sub: `son 7 gün: ${k.flagged7d}` },
+      { label: 'Açık olay', value: k.openIncidents || 0, icon: '🚨', sub: `MTTR: ${k.mttrHours || 0} sa` },
       { label: 'Otomasyon', value: k.automationRuns, icon: '⚡', sub: `${k.automationRules} aktif kural` },
     ];
-    const cards = h('div', { class: 'grid grid-cols-2 md:grid-cols-4 gap-3 mb-4' });
+    const cards = h('div', { class: 'grid grid-cols-2 md:grid-cols-5 gap-3 mb-4' });
     kpis.forEach((x) => {
       cards.appendChild(h('div', { class: 'card bg-base-100 shadow-sm' },
         h('div', { class: 'card-body p-4 flex-row items-center gap-3' },
@@ -265,6 +266,9 @@
     const c5 = h('div', { class: 'card bg-base-100 shadow-sm' }, h('div', { class: 'card-body p-4' }, h('h3', { class: 'card-title text-base' }, 'En aktif sohbetler'), h('div', { id: 'chart-chats' })));
     const c6 = h('div', { class: 'card bg-base-100 shadow-sm' }, h('div', { class: 'card-body p-4' }, h('h3', { class: 'card-title text-base' }, 'Risk dağılımı'), h('div', { id: 'chart-riskpie' })));
     grid.appendChild(c5); grid.appendChild(c6);
+    const c7 = h('div', { class: 'card bg-base-100 shadow-sm' }, h('div', { class: 'card-body p-4' }, h('h3', { class: 'card-title text-base' }, 'Kanal dağılımı'), h('div', { id: 'chart-channels' })));
+    const c8 = h('div', { class: 'card bg-base-100 shadow-sm' }, h('div', { class: 'card-body p-4' }, h('h3', { class: 'card-title text-base' }, 'Güvenlik olayları (günlük)'), h('div', { id: 'chart-incidents' })));
+    grid.appendChild(c7); grid.appendChild(c8);
     root.appendChild(grid);
 
     const cols = palette();
@@ -331,6 +335,24 @@
       legend: { position: 'bottom', labels: { colors: cssVar('--color-base-content') } },
       stroke: { width: 0 },
     }));
+
+    const chs = d.channels || [];
+    makeChart($('chart-channels'), baseChart('donut', {
+      series: chs.length ? chs.map((c) => c.count) : [1],
+      labels: chs.length ? chs.map((c) => c.label || c.channel) : ['veri yok'],
+      colors: [...cols, cssVar('--color-success')],
+      legend: { position: 'bottom', labels: { colors: cssVar('--color-base-content') } },
+      stroke: { width: 0 },
+    }));
+
+    makeChart($('chart-incidents'), baseChart('area', {
+      series: [{ name: 'Olay', data: d.incidentTrend || [] }],
+      colors: [cols[5]],
+      stroke: { curve: 'smooth', width: 2 },
+      fill: { type: 'gradient', gradient: { opacityFrom: 0.45, opacityTo: 0.05 } },
+      xaxis: { categories: labels, labels: { style: { colors: cssVar('--color-base-content') } } },
+      yaxis: { labels: { style: { colors: cssVar('--color-base-content') } } },
+    }));
   }
 
   // ================= VIEW: Inbox =================
@@ -341,6 +363,9 @@
     const listCard = h('div', { class: 'card bg-base-100 shadow-sm h-fit' },
       h('div', { class: 'card-body p-3' },
         h('h3', { class: 'font-semibold mb-2' }, `Görüşmeler (${convs.length})`),
+        h('select', { id: 'conv-channel', class: 'select select-sm select-bordered w-full mb-2', onchange: () => renderList($('conv-search').value) },
+          h('option', { value: '' }, 'tüm kanallar'),
+          ...Array.from(new Set(convs.map((c) => c.channel || 'whatsapp'))).map((ch) => h('option', { value: ch }, ch))),
         h('input', { id: 'conv-search', class: 'input input-sm input-bordered w-full mb-2', placeholder: 'Sohbet ara…', value: localStorage.getItem('crmConvSearch') || '' }),
         h('div', { id: 'conv-list', class: 'flex flex-col gap-1 max-h-[62vh] overflow-y-auto' })));
     const thread = h('div', { class: 'card bg-base-100 shadow-sm' }, h('div', { class: 'card-body p-4', id: 'thread-body' }, h('p', { class: 'text-base-content/50 text-sm' }, 'Bir sohbet seçin.')));
@@ -351,7 +376,9 @@
     function renderList(filter) {
       listEl.replaceChildren();
       const q = (filter || '').toLowerCase();
-      convs.filter((c) => !q || (c.chat + ' ' + (c.contactName || '') + ' ' + (c.lastText || '')).toLowerCase().includes(q)).forEach((c) => {
+      const chSel = $('conv-channel');
+      const ch = chSel ? chSel.value : '';
+      convs.filter((c) => (!ch || (c.channel || 'whatsapp') === ch) && (!q || (c.chat + ' ' + (c.contactName || '') + ' ' + (c.lastText || '')).toLowerCase().includes(q))).forEach((c) => {
         const item = h('button', {
           class: `conv-item text-left p-2 rounded-box hover:bg-base-200 w-full ${String(c.id) === String(id) ? 'active' : ''}`,
           type: 'button', onclick: () => { location.hash = `#/inbox/${c.id}`; },
@@ -361,6 +388,7 @@
             h('span', { class: 'text-tiny text-base-content/50 whitespace-nowrap' }, fmtDay(c.lastMessageAt))),
           h('div', { class: 'text-xs text-base-content/60 truncate' }, c.lastText || '—'),
           h('div', { class: 'flex gap-1 mt-1 items-center' },
+            h('span', { class: 'badge badge-outline badge-xs' }, c.channel || 'whatsapp'),
             h('span', { class: 'badge badge-ghost badge-xs' }, `${c.messageCount} mesaj`),
             c.flaggedCount ? h('span', { class: 'badge badge-error badge-xs' }, `${c.flaggedCount} riskli`) : null,
             c.unread ? h('span', { class: 'badge badge-primary badge-xs' }, `${c.unread} yeni`) : null));
@@ -382,7 +410,9 @@
       body.replaceChildren();
       const head = h('div', { class: 'flex flex-wrap items-center justify-between gap-2 border-b border-base-content/10 pb-3 mb-2' },
         h('div', null,
-          h('h3', { class: 'font-bold text-lg' }, contact ? contact.name : conv.chat),
+          h('div', { class: 'flex items-center gap-2' },
+            h('h3', { class: 'font-bold text-lg' }, contact ? contact.name : conv.chat),
+            h('span', { class: 'badge badge-outline badge-xs' }, conv.channel || 'whatsapp')),
           h('div', { class: 'text-xs text-base-content/60' }, contact ? `${contact.phone || ''} · ${contact.email || ''}` : 'Kişi eşleşmedi')),
         h('div', { class: 'flex gap-1 flex-wrap' },
           contact ? h('button', { class: 'btn btn-xs btn-primary', onclick: () => { location.hash = `#/contacts/${contact.id}`; } }, 'Kişi kartı') : null,
@@ -1022,6 +1052,183 @@
       items.length ? h('div', { class: 'table-wrap' }, table) : h('p', { class: 'p-6 text-base-content/50 text-sm' }, 'Henüz DLP uyarısı yok.'))));
   }
 
+  // ================= VIEW: Channels (Kanal Merkezi) =================
+  async function viewChannels(root) {
+    const data = await api('/api/channels');
+    const items = data.items || [];
+    const active = items.filter((c) => c.messages > 0);
+    root.appendChild(h('div', { class: 'mb-4' },
+      h('h2', { class: 'text-2xl font-bold' }, 'Kanal Merkezi'),
+      h('p', { class: 'text-sm text-base-content/60' }, 'Kanal başına sohbet, mesaj, riskli mesaj ve olay sayıları · Telegram webhook: POST /api/channels/telegram/webhook')));
+    const cards = h('div', { class: 'grid grid-cols-2 md:grid-cols-4 gap-3 mb-4' });
+    active.slice(0, 4).forEach((c) => {
+      cards.appendChild(h('div', { class: 'card bg-base-100 shadow-sm' },
+        h('div', { class: 'card-body p-4' },
+          h('div', { class: 'text-xs text-base-content/60 uppercase' }, c.label || c.channel),
+          h('div', { class: 'text-2xl font-bold' }, String(c.messages)),
+          h('div', { class: 'text-xs text-base-content/50' }, `${c.conversations} sohbet · ${c.flagged} riskli · ${c.incidents} olay`))));
+    });
+    root.appendChild(cards);
+
+    // Kanal dağılımı grafiği
+    const chartCard = h('div', { class: 'card bg-base-100 shadow-sm mb-4' }, h('div', { class: 'card-body p-4' },
+      h('h3', { class: 'card-title text-base' }, 'Kanal başına mesaj'), h('div', { id: 'channel-bar' })));
+    root.appendChild(chartCard);
+    makeChart($('channel-bar'), {
+      chart: { type: 'bar', height: 260, toolbar: { show: false }, fontFamily: 'inherit', background: 'transparent' },
+      series: [{ name: 'Mesaj', data: items.map((c) => c.messages) }],
+      colors: [cssVar('--color-primary')],
+      plotOptions: { bar: { borderRadius: 4, columnWidth: '55%', distributed: true } },
+      dataLabels: { enabled: false },
+      legend: { show: false },
+      xaxis: { categories: items.map((c) => c.label || c.channel), labels: { style: { colors: cssVar('--color-base-content') } } },
+      yaxis: { labels: { style: { colors: cssVar('--color-base-content') } } },
+      grid: { borderColor: 'rgba(128,128,128,.18)' },
+      tooltip: { theme: 'dark' },
+    });
+
+    const table = h('table', { class: 'table table-sm' },
+      h('thead', null, h('tr', null, ['Kanal', 'Sohbet', 'Mesaj', 'Riskli', 'Olay', 'Son mesaj', ''].map((x) => h('th', null, x)))),
+      h('tbody'));
+    const tb = table.querySelector('tbody');
+    items.forEach((c) => {
+      tb.appendChild(h('tr', { class: c.messages ? '' : 'opacity-50' },
+        h('td', null, h('span', { class: 'font-medium' }, c.label || c.channel), ' ', h('span', { class: 'badge badge-ghost badge-xs' }, c.channel)),
+        h('td', null, String(c.conversations || 0)),
+        h('td', null, String(c.messages || 0)),
+        h('td', null, c.flagged ? h('span', { class: 'badge badge-warning badge-xs' }, String(c.flagged)) : '0'),
+        h('td', null, c.incidents ? h('span', { class: 'badge badge-error badge-xs' }, String(c.incidents)) : '0'),
+        h('td', { class: 'text-xs text-base-content/60' }, c.lastAt ? fmtDate(c.lastAt) : '—'),
+        h('td', null, c.channel === 'telegram'
+          ? h('button', { class: 'btn btn-ghost btn-xs', onclick: () => { location.hash = '#/inbox'; } }, 'Görüşmelere git')
+          : '')));
+    });
+    root.appendChild(h('div', { class: 'card bg-base-100 shadow-sm' }, h('div', { class: 'card-body p-0' }, h('div', { class: 'table-wrap' }, table))));
+  }
+
+  // ================= VIEW: Incidents (Olaylar / Güvenlik Panosu) =================
+  async function viewIncidents(root) {
+    const [incData, state] = await Promise.all([
+      api('/api/incidents?limit=200'),
+      fetch('/api/dashboard?days=14', { headers: { 'X-CRM-Token': token() } }).then((r) => r.json()).catch(() => null),
+    ]);
+    const items = incData.items || [];
+    const k = state && state.kpi ? state.kpi : {};
+    const open = items.filter((i) => i.status === 'open').length;
+    const inv = items.filter((i) => i.status === 'investigating').length;
+    const resolved = items.filter((i) => i.status === 'resolved').length;
+
+    root.appendChild(h('div', { class: 'flex items-center justify-between mb-4 flex-wrap gap-2' },
+      h('div', null, h('h2', { class: 'text-2xl font-bold' }, 'Olaylar'), h('p', { class: 'text-sm text-base-content/60' }, 'DLP, URL politikası ve otomasyon kaynaklı güvenlik olayları')),
+      h('div', { class: 'flex gap-2' },
+        h('button', { class: 'btn btn-sm', onclick: () => incidentForm(null) }, '+ Manuel olay'))));
+
+    const cards = h('div', { class: 'grid grid-cols-2 md:grid-cols-4 gap-3 mb-4' });
+    [
+      { label: 'Açık', value: open, icon: '🚨' },
+      { label: 'İnceleniyor', value: inv, icon: '🔎' },
+      { label: 'Çözülen', value: resolved, icon: '✅' },
+      { label: 'MTTR', value: `${(k.mttrHours || 0).toString()} sa`, icon: '⏱️' },
+    ].forEach((x) => {
+      cards.appendChild(h('div', { class: 'card bg-base-100 shadow-sm' },
+        h('div', { class: 'card-body p-4 flex-row items-center gap-3' },
+          h('div', { class: 'kpi-icon' }, x.icon),
+          h('div', null, h('div', { class: 'text-xs text-base-content/60' }, x.label), h('div', { class: 'text-2xl font-bold leading-tight' }, String(x.value))))));
+    });
+    root.appendChild(cards);
+
+    // en çok olay üreten sohbetler
+    const byChat = {};
+    items.forEach((i) => { if (i.chat) byChat[i.chat] = (byChat[i.chat] || 0) + 1; });
+    const topChats = Object.entries(byChat).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    if (topChats.length) {
+      root.appendChild(h('div', { class: 'flex flex-wrap items-center gap-2 mb-3' },
+        h('span', { class: 'text-xs text-base-content/60' }, 'En çok olay üreten sohbetler:'),
+        ...topChats.map(([chat, n]) => h('span', { class: 'badge badge-outline badge-sm' }, `${chat} ×${n}`))));
+    }
+
+    // filtreler
+    const statusSel = selectInput('f-status', localStorage.getItem('crmIncStatus') || '', [{ value: '', label: 'tüm durumlar' }, 'open', 'investigating', 'resolved']);
+    const sevSel = selectInput('f-sev', '', [{ value: '', label: 'tüm seviyeler' }, 'low', 'medium', 'high', 'critical']);
+    const chSel = selectInput('f-ch', '', [{ value: '', label: 'tüm kanallar' }, 'whatsapp', 'telegram', 'imessage', 'slack', 'teams', 'sms', 'email']);
+    const qInp = textInput('f-q', '', 'başlık / sohbet / kişi ara');
+    const filters = h('div', { class: 'filters mb-3' }, statusSel, sevSel, chSel, qInp);
+
+    const listBox = h('div', { class: 'card bg-base-100 shadow-sm' }, h('div', { class: 'card-body p-0' }, h('div', { class: 'table-wrap', id: 'inc-wrap' })));
+
+    function renderList() {
+      const st = statusSel.value, sev = sevSel.value, ch = chSel.value, q = qInp.value.trim().toLowerCase();
+      const filtered = items.filter((i) => (!st || i.status === st) && (!sev || i.severity === sev) && (!ch || i.channel === ch) &&
+        (!q || (i.title + ' ' + i.chat + ' ' + (i.contactName || '')).toLowerCase().includes(q)));
+      const table = h('table', { class: 'table table-sm' },
+        h('thead', null, h('tr', null, ['Zaman', 'Başlık', 'Seviye', 'Tür', 'Kanal', 'Sohbet', 'Durum', 'Atanan', ''].map((x) => h('th', null, x)))),
+        h('tbody'));
+      const tb = table.querySelector('tbody');
+      const sevMap = { low: 'badge-info', medium: 'badge-warning', high: 'badge-error', critical: 'badge-error' };
+      const stMap = { open: 'badge-error', investigating: 'badge-warning', resolved: 'badge-success' };
+      filtered.forEach((i) => {
+        const stSel = h('select', { class: 'select select-xs select-bordered' }, ...['open', 'investigating', 'resolved'].map((s) => { const o = h('option', { value: s }, s); if (s === i.status) o.selected = true; return o; }));
+        stSel.addEventListener('change', async () => {
+          try {
+            await api(`/api/incidents/${i.id}`, { method: 'PUT', body: { status: stSel.value } });
+            toast('Olay durumu güncellendi', 'success');
+            loadRoute();
+          } catch (e) { toast(e.message, 'error'); }
+        });
+        tb.appendChild(h('tr', null,
+          h('td', { class: 'text-xs whitespace-nowrap' }, fmtDate(i.createdAt)),
+          h('td', { class: 'font-medium' }, i.title),
+          h('td', null, h('span', { class: `badge ${sevMap[i.severity] || 'badge-ghost'} badge-xs` }, i.severity)),
+          h('td', null, h('span', { class: 'badge badge-outline badge-xs' }, i.kind)),
+          h('td', null, h('span', { class: 'badge badge-ghost badge-xs' }, i.channel || 'whatsapp')),
+          h('td', null, i.chat || '—'),
+          h('td', null, stSel),
+          h('td', { class: 'text-xs' }, i.assignee || '—'),
+          h('td', null,
+            h('button', { class: 'btn btn-ghost btn-xs', onclick: () => incidentDetail(i) }, 'Detay'), ' ',
+            h('button', { class: 'btn btn-ghost btn-xs text-error', onclick: async () => { if (!confirm('Olay silinsin mi?')) return; try { await api(`/api/incidents/${i.id}`, { method: 'DELETE' }); toast('Silindi', 'success'); loadRoute(); } catch (e) { toast(e.message, 'error'); } } }, 'Sil'))));
+      });
+      const wrap = $('inc-wrap');
+      wrap.replaceChildren();
+      if (!filtered.length) wrap.appendChild(h('p', { class: 'p-6 text-center text-base-content/50 text-sm' }, 'Olay bulunamadı.'));
+      else wrap.appendChild(table);
+    }
+    filters.querySelectorAll('select,input').forEach((el) => el.addEventListener('input', renderList));
+    root.appendChild(filters);
+    root.appendChild(listBox);
+    renderList();
+  }
+
+  function incidentDetail(i) {
+    const body = h('div', { class: 'flex flex-col gap-2' },
+      h('div', null, h('span', { class: 'badge badge-outline badge-xs mr-1' }, i.kind), h('span', { class: `badge ${i.severity === 'high' || i.severity === 'critical' ? 'badge-error' : 'badge-warning'} badge-xs mr-1` }, i.severity), h('span', { class: 'badge badge-ghost badge-xs' }, i.channel || 'whatsapp')),
+      h('p', { class: 'text-sm whitespace-pre-wrap' }, i.description || '—'),
+      h('p', { class: 'text-xs text-base-content/60' }, `Sohbet: ${i.chat || '—'} · Kişi: ${i.contactName || '—'} · Mesaj: ${i.messageId || '—'}`),
+      h('p', { class: 'text-xs text-base-content/60' }, `Oluşturma: ${fmtDate(i.createdAt)}${i.resolvedAt ? ' · Çözüm: ' + fmtDate(i.resolvedAt) : ''}`),
+      i.resolution ? h('p', { class: 'text-sm bg-base-200 rounded-box p-2' }, 'Çözüm: ' + i.resolution) : null);
+    openModal(i.title, body, [{
+      label: 'Çöz', class: 'btn-success', onClick: async () => {
+        try { await api(`/api/incidents/${i.id}`, { method: 'PUT', body: { status: 'resolved', resolution: 'İncelendi ve kapatıldı' } }); toast('Olay çözüldü', 'success'); loadRoute(); } catch (e) { toast(e.message, 'error'); return false; }
+      },
+    }]);
+  }
+
+  function incidentForm() {
+    const f = h('form', { class: 'form-grid' },
+      field('Başlık *', textInput('title', '', 'Şüpheli veri paylaşımı'), { span: true }),
+      field('Tür', selectInput('kind', 'manual', ['manual', 'dlp', 'url', 'automation']), {}),
+      field('Seviye', selectInput('severity', 'medium', ['low', 'medium', 'high', 'critical']), {}),
+      field('Kanal', selectInput('channel', 'whatsapp', ['whatsapp', 'telegram', 'imessage', 'slack', 'teams', 'sms', 'email']), {}),
+      field('Sohbet', textInput('chat', '', 'sohbet adı'), {}),
+      field('Açıklama', textArea('description', '', 3), { span: true }));
+    openModal('Manuel olay', f, [{
+      label: 'Kaydet', class: 'btn-primary', onClick: async () => {
+        const d = formData(f);
+        try { await api('/api/incidents', { method: 'POST', body: d }); toast('Olay oluşturuldu', 'success'); loadRoute(); } catch (e) { toast(e.message, 'error'); return false; }
+      },
+    }]);
+  }
+
   // ================= VIEW: Settings =================
   async function viewSettings(root) {
     const s = await api('/api/settings');
@@ -1032,13 +1239,26 @@
         field('Şirket / kurum adı', textInput('company', s.company, 'Tuvis Lab CRM'), {}),
         field('Varsayılan sahip', textInput('owner', s.owner, 'Selin'), {}),
         field('Para birimi', selectInput('currency', s.currency || 'TRY', ['TRY', 'USD', 'EUR']), {}),
+        field('Otomatik olay eşiği (DLP riski ≥)', selectInput('autoIncidentRisk', s.autoIncidentRisk || 'medium', [{ value: 'none', label: 'kapalı' }, 'low', 'medium', 'high']), {}),
         field('Webhook izinli hostlar (virgülle, loopback her zaman açık)', textInput('webhookAllowlist', (s.webhookAllowlist || []).join(', '), 'hooks.example.com'), { span: true })),
+      h('div', { class: 'divider text-xs' }, 'URL politikası'),
+      h('div', { class: 'form-grid' },
+        field('URL politikası', selectInput('urlEnabled', (s.urlPolicy && s.urlPolicy.enabled) ? '1' : '0', [{ value: '1', label: 'açık' }, { value: '0', label: 'kapalı' }]), {}),
+        field('Eylem', selectInput('urlAction', (s.urlPolicy && s.urlPolicy.action) || 'flag', [{ value: 'flag', label: 'flag — işaretle + olay' }, { value: 'quarantine', label: 'quarantine — karantinaya al' }]), {}),
+        field('Engelli hostlar (virgülle; *.alan.com joker)', textInput('urlBlocklist', ((s.urlPolicy && s.urlPolicy.blocklist) || []).join(', '), 'bit.ly, *.zip'), {}),
+        field('İzinli hostlar (doluysa yalnız bunlara izin verilir)', textInput('urlAllowlist', ((s.urlPolicy && s.urlPolicy.allowlist) || []).join(', '), 'acme.com, *.acme.com'), {})),
       h('div', null, h('button', { type: 'submit', class: 'btn btn-primary btn-sm' }, 'Kaydet'))));
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       const d = formData(f);
       try {
-        await api('/api/settings', { method: 'PUT', body: { company: d.company, owner: d.owner, currency: d.currency, dlp: s.dlp, webhookAllowlist: String(d.webhookAllowlist || '').split(',').map((x) => x.trim()).filter(Boolean) } });
+        const csv = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+        await api('/api/settings', { method: 'PUT', body: {
+          company: d.company, owner: d.owner, currency: d.currency, dlp: s.dlp,
+          autoIncidentRisk: d.autoIncidentRisk,
+          webhookAllowlist: csv(d.webhookAllowlist),
+          urlPolicy: { enabled: d.urlEnabled === '1', action: d.urlAction, blocklist: csv(d.urlBlocklist), allowlist: csv(d.urlAllowlist) },
+        } });
         toast('Ayarlar kaydedildi', 'success'); boot();
       } catch (err) { toast(err.message, 'error'); }
     });
@@ -1116,6 +1336,8 @@
   // ================= Router =================
   const ROUTES = {
     dashboard: { title: 'Genel Bakış', view: viewDashboard },
+    channels: { title: 'Kanal Merkezi', view: viewChannels },
+    incidents: { title: 'Olaylar', view: viewIncidents },
     inbox: { title: 'Görüşmeler', view: viewInbox },
     contacts: { title: 'Kişiler', view: viewContacts },
     contact: { title: 'Kişi', view: viewContactDetail },
@@ -1167,6 +1389,10 @@
       const unread = (conv.items || []).reduce((s, c) => s + (c.unread || 0), 0);
       const b = $('nav-inbox-badge');
       if (unread > 0) { b.textContent = String(unread); b.hidden = false; } else b.hidden = true;
+      const inc = await api('/api/incidents?status=open&limit=200');
+      const openInc = (inc.items || []).length;
+      const ib = $('nav-incidents-badge');
+      if (openInc > 0) { ib.textContent = String(openInc); ib.hidden = false; } else ib.hidden = true;
     } catch (e) { /* yoksay */ }
   }
 

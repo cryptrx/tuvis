@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -174,5 +175,56 @@ func TestContactTimeline(t *testing.T) {
 		if kinds[k] == 0 {
 			t.Errorf("timeline'da %s yok: %v", k, kinds)
 		}
+	}
+}
+
+func TestMigrationFromOldSchema(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "old.db")
+	// eski şema: conversations(chat UNIQUE) + messages (channel yok)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+CREATE TABLE conversations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat TEXT NOT NULL UNIQUE, contact_id INTEGER,
+  last_message_at TEXT DEFAULT '', last_text TEXT DEFAULT '',
+  message_count INTEGER DEFAULT 0, flagged_count INTEGER DEFAULT 0,
+  unread INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL, chat TEXT DEFAULT '',
+  contact_id INTEGER, direction TEXT DEFAULT 'in', sender TEXT DEFAULT '',
+  text TEXT NOT NULL, ts TEXT DEFAULT '', source TEXT DEFAULT '',
+  sha256 TEXT DEFAULT '', risk_level TEXT DEFAULT 'none', risk_score INTEGER DEFAULT 0,
+  risk_findings TEXT DEFAULT '[]', tags TEXT DEFAULT '[]', created_at TEXT NOT NULL
+);
+INSERT INTO conversations(id, chat, created_at) VALUES (1, 'Eski Sohbet', '2026-01-01T00:00:00Z');
+INSERT INTO messages(id, conversation_id, chat, direction, text, created_at) VALUES ('old-1', 1, 'Eski Sohbet', 'in', 'eski mesaj', '2026-01-01T00:00:00Z');
+`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("migration: %v", err)
+	}
+	defer st.Close()
+	// eski mesaj korunur ve channel=whatsapp olur
+	msgs, total, err := st.ListMessages(MessageFilter{Limit: 10})
+	if err != nil || total != 1 || msgs[0].Channel != "whatsapp" {
+		t.Fatalf("eski mesaj: %v total=%d %+v", err, total, msgs)
+	}
+	// aynı chat adı farklı kanalda yeni sohbet açabilmeli (UNIQUE(channel, chat))
+	if _, err := st.IngestEvent(models.IngestEvent{ID: "new-tg", Chat: "Eski Sohbet", Channel: "telegram", Direction: "in", Text: "yeni kanal"}); err != nil {
+		t.Fatalf("telegram ingest: %v", err)
+	}
+	convs, _ := st.ListConversations("")
+	if len(convs) != 2 {
+		t.Fatalf("iki kanalda aynı sohbet adı iki satır olmalı: %d", len(convs))
 	}
 }

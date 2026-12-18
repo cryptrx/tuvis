@@ -68,14 +68,16 @@ CREATE TABLE IF NOT EXISTS contacts (
 );
 CREATE TABLE IF NOT EXISTS conversations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chat TEXT NOT NULL UNIQUE, contact_id INTEGER,
+  chat TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'whatsapp', contact_id INTEGER,
   last_message_at TEXT DEFAULT '', last_text TEXT DEFAULT '',
   message_count INTEGER DEFAULT 0, flagged_count INTEGER DEFAULT 0,
   unread INTEGER DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  UNIQUE(channel, chat)
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL, chat TEXT DEFAULT '',
+  channel TEXT NOT NULL DEFAULT 'whatsapp',
   contact_id INTEGER, direction TEXT DEFAULT 'in', sender TEXT DEFAULT '',
   text TEXT NOT NULL, ts TEXT DEFAULT '', source TEXT DEFAULT '',
   sha256 TEXT DEFAULT '', risk_level TEXT DEFAULT 'none', risk_score INTEGER DEFAULT 0,
@@ -121,8 +123,75 @@ CREATE TABLE IF NOT EXISTS automation_log (
   rule_id INTEGER, rule_name TEXT DEFAULT '', trigger TEXT DEFAULT '',
   message_id TEXT DEFAULT '', actions TEXT DEFAULT '[]', status TEXT DEFAULT 'ok', ts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS incidents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL, description TEXT DEFAULT '', kind TEXT DEFAULT 'dlp',
+  severity TEXT DEFAULT 'medium', status TEXT DEFAULT 'open', priority TEXT DEFAULT 'medium',
+  assignee TEXT DEFAULT '', message_id TEXT DEFAULT '', contact_id INTEGER,
+  chat TEXT DEFAULT '', channel TEXT DEFAULT 'whatsapp', rule_id INTEGER,
+  resolution TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  resolved_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
+CREATE INDEX IF NOT EXISTS idx_incidents_channel ON incidents(channel);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migrateAdditions()
+}
+
+func (s *Store) hasColumn(table, col string) bool {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err == nil && name == col {
+			return true
+		}
+	}
+	return false
+}
+
+// migrateAdditions — eski veritabanları için channel kolonları + sohbet tekillik anahtarı.
+func (s *Store) migrateAdditions() error {
+	var sqlText string
+	s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='conversations'`).Scan(&sqlText)
+	if strings.Contains(sqlText, "chat TEXT NOT NULL UNIQUE") {
+		if _, err := s.db.Exec(`
+CREATE TABLE conversations_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'whatsapp', contact_id INTEGER,
+  last_message_at TEXT DEFAULT '', last_text TEXT DEFAULT '',
+  message_count INTEGER DEFAULT 0, flagged_count INTEGER DEFAULT 0,
+  unread INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(channel, chat)
+);
+INSERT INTO conversations_new(id, chat, channel, contact_id, last_message_at, last_text, message_count, flagged_count, unread, created_at)
+  SELECT id, chat, 'whatsapp', contact_id, last_message_at, last_text, message_count, flagged_count, unread, created_at FROM conversations;
+DROP TABLE conversations;
+ALTER TABLE conversations_new RENAME TO conversations;`); err != nil {
+			return err
+		}
+	} else if !s.hasColumn("conversations", "channel") {
+		if _, err := s.db.Exec(`ALTER TABLE conversations ADD COLUMN channel TEXT NOT NULL DEFAULT 'whatsapp'`); err != nil {
+			return err
+		}
+	}
+	if !s.hasColumn("messages", "channel") {
+		if _, err := s.db.Exec(`ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'whatsapp'`); err != nil {
+			return err
+		}
+	}
+	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel)`)
+	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_conversations_channel ON conversations(channel)`)
+	return nil
 }
 
 // ---------- Settings ----------
@@ -130,9 +199,11 @@ CREATE TABLE IF NOT EXISTS automation_log (
 // GetSettings — ayarları okur; yoksa varsayılan döner.
 func (s *Store) GetSettings() models.Settings {
 	def := models.Settings{
-		DLP:      models.DLPSettings{Enabled: true, Mode: "monitor", Keywords: []string{}},
-		Currency: "TRY",
-		Company:  "Tuvis Lab CRM",
+		DLP:              models.DLPSettings{Enabled: true, Mode: "monitor", Keywords: []string{}},
+		URLPolicy:        models.URLPolicy{Enabled: false, Action: "flag"},
+		AutoIncidentRisk: "medium",
+		Currency:         "TRY",
+		Company:          "Tuvis Lab CRM",
 	}
 	var raw string
 	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key='main'`).Scan(&raw); err != nil {
@@ -146,12 +217,34 @@ func (s *Store) GetSettings() models.Settings {
 	if out.Currency == "" {
 		out.Currency = "TRY"
 	}
-	return out
+	return normalizeSettings(out)
+}
+
+func normalizeSettings(in models.Settings) models.Settings {
+	in.DLP = dlp.NormalizeRules(&in.DLP)
+	if in.URLPolicy.Action != "flag" && in.URLPolicy.Action != "quarantine" {
+		in.URLPolicy.Action = "flag"
+	}
+	if in.URLPolicy.Blocklist == nil {
+		in.URLPolicy.Blocklist = []string{}
+	}
+	if in.URLPolicy.Allowlist == nil {
+		in.URLPolicy.Allowlist = []string{}
+	}
+	switch in.AutoIncidentRisk {
+	case "none", "low", "medium", "high":
+	default:
+		in.AutoIncidentRisk = "medium"
+	}
+	if in.Currency == "" {
+		in.Currency = "TRY"
+	}
+	return in
 }
 
 // SaveSettings — ayarları yazar.
 func (s *Store) SaveSettings(in models.Settings) (models.Settings, error) {
-	in.DLP = dlp.NormalizeRules(&in.DLP)
+	in = normalizeSettings(in)
 	b, _ := json.Marshal(in)
 	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES('main',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, string(b))
 	return in, err
@@ -442,9 +535,14 @@ func (s *Store) DeleteCompany(id int64) error {
 
 // ---------- Conversations & Messages ----------
 
-// ListConversations — sohbetler.
+// ListConversations — sohbetler (tüm kanallar).
 func (s *Store) ListConversations(q string) ([]models.Conversation, error) {
-	rows, err := s.db.Query(`SELECT v.id, v.chat, v.contact_id, COALESCE(c.name,''), v.last_message_at, v.last_text, v.message_count, v.flagged_count, v.unread, v.created_at
+	return s.ListConversationsByChannel("", q)
+}
+
+// ListConversationsByChannel — kanal filtresiyle sohbetler.
+func (s *Store) ListConversationsByChannel(channel, q string) ([]models.Conversation, error) {
+	rows, err := s.db.Query(`SELECT v.id, v.chat, v.channel, v.contact_id, COALESCE(c.name,''), v.last_message_at, v.last_text, v.message_count, v.flagged_count, v.unread, v.created_at
 		FROM conversations v LEFT JOIN contacts c ON c.id = v.contact_id ORDER BY v.last_message_at DESC LIMIT 500`)
 	if err != nil {
 		return nil, err
@@ -455,11 +553,14 @@ func (s *Store) ListConversations(q string) ([]models.Conversation, error) {
 	for rows.Next() {
 		var v models.Conversation
 		var cid sql.NullInt64
-		if err := rows.Scan(&v.ID, &v.Chat, &cid, &v.ContactName, &v.LastMessageAt, &v.LastText, &v.MessageCount, &v.FlaggedCount, &v.Unread, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.Chat, &v.Channel, &cid, &v.ContactName, &v.LastMessageAt, &v.LastText, &v.MessageCount, &v.FlaggedCount, &v.Unread, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		if cid.Valid {
 			v.ContactID = &cid.Int64
+		}
+		if channel != "" && v.Channel != channel {
+			continue
 		}
 		if ql != "" && !strings.Contains(strings.ToLower(v.Chat+" "+v.ContactName+" "+v.LastText), ql) {
 			continue
@@ -473,9 +574,9 @@ func (s *Store) ListConversations(q string) ([]models.Conversation, error) {
 func (s *Store) GetConversation(id int64) (models.Conversation, error) {
 	var v models.Conversation
 	var cid sql.NullInt64
-	err := s.db.QueryRow(`SELECT v.id, v.chat, v.contact_id, COALESCE(c.name,''), v.last_message_at, v.last_text, v.message_count, v.flagged_count, v.unread, v.created_at
+	err := s.db.QueryRow(`SELECT v.id, v.chat, v.channel, v.contact_id, COALESCE(c.name,''), v.last_message_at, v.last_text, v.message_count, v.flagged_count, v.unread, v.created_at
 		FROM conversations v LEFT JOIN contacts c ON c.id = v.contact_id WHERE v.id=?`, id).
-		Scan(&v.ID, &v.Chat, &cid, &v.ContactName, &v.LastMessageAt, &v.LastText, &v.MessageCount, &v.FlaggedCount, &v.Unread, &v.CreatedAt)
+		Scan(&v.ID, &v.Chat, &v.Channel, &cid, &v.ContactName, &v.LastMessageAt, &v.LastText, &v.MessageCount, &v.FlaggedCount, &v.Unread, &v.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
@@ -514,7 +615,7 @@ func scanMessage(sc interface{ Scan(...any) error }) (models.Message, error) {
 	var m models.Message
 	var cid sql.NullInt64
 	var findings, tags string
-	err := sc.Scan(&m.ID, &m.Conversation, &m.Chat, &cid, &m.Direction, &m.Sender, &m.Text, &m.TS, &m.Source, &m.SHA256, &m.Risk.Level, &m.Risk.Score, &findings, &tags, &m.CreatedAt)
+	err := sc.Scan(&m.ID, &m.Conversation, &m.Chat, &m.Channel, &cid, &m.Direction, &m.Sender, &m.Text, &m.TS, &m.Source, &m.SHA256, &m.Risk.Level, &m.Risk.Score, &findings, &tags, &m.CreatedAt)
 	if err != nil {
 		return m, err
 	}
@@ -532,12 +633,13 @@ func scanMessage(sc interface{ Scan(...any) error }) (models.Message, error) {
 	return m, nil
 }
 
-const messageSelect = `SELECT m.id, m.conversation_id, m.chat, m.contact_id, m.direction, m.sender, m.text, m.ts, m.source, m.sha256, m.risk_level, m.risk_score, m.risk_findings, m.tags, m.created_at FROM messages m`
+const messageSelect = `SELECT m.id, m.conversation_id, m.chat, m.channel, m.contact_id, m.direction, m.sender, m.text, m.ts, m.source, m.sha256, m.risk_level, m.risk_score, m.risk_findings, m.tags, m.created_at FROM messages m`
 
 // MessageFilter — mesaj listesi filtresi.
 type MessageFilter struct {
 	Q         string
 	Chat      string
+	Channel   string
 	Direction string
 	Risk      string
 	Flagged   bool
@@ -567,6 +669,10 @@ func (s *Store) ListMessages(f MessageFilter) ([]models.Message, int, error) {
 	if f.Chat != "" {
 		where = append(where, "m.chat=?")
 		args = append(args, f.Chat)
+	}
+	if f.Channel != "" {
+		where = append(where, "m.channel=?")
+		args = append(args, f.Channel)
 	}
 	if f.After != "" {
 		where = append(where, "m.ts>?")
@@ -621,12 +727,13 @@ func (s *Store) ConversationMessages(convID int64, limit int) ([]models.Message,
 
 // IngestResult — olay işleme sonucu.
 type IngestResult struct {
-	Message    models.Message `json:"message"`
-	Created    bool           `json:"created"`
-	Duplicate  bool           `json:"duplicate"`
-	Quarantine bool           `json:"quarantine"`
-	ConvID     int64          `json:"conversationId"`
-	ContactID  *int64         `json:"contactId,omitempty"`
+	Message     models.Message `json:"message"`
+	Created     bool           `json:"created"`
+	Duplicate   bool           `json:"duplicate"`
+	Quarantine  bool           `json:"quarantine"`
+	ConvID      int64          `json:"conversationId"`
+	ContactID   *int64         `json:"contactId,omitempty"`
+	IncidentIDs []int64        `json:"incidentIds,omitempty"`
 }
 
 // IngestEvent — relay olayını işler: DLP taraması, sohbet/kişi eşleme, kayıt.
@@ -642,6 +749,7 @@ func (s *Store) IngestEvent(ev models.IngestEvent) (IngestResult, error) {
 	if ev.Direction != "in" && ev.Direction != "out" {
 		ev.Direction = "in"
 	}
+	ev.Channel = models.NormalizeChannel(ev.Channel)
 	if ev.TS == "" {
 		ev.TS = now()
 	}
@@ -663,14 +771,16 @@ func (s *Store) IngestEvent(ev models.IngestEvent) (IngestResult, error) {
 
 	settings := s.GetSettings()
 	risk := dlp.ScanText(ev.Text, settings.DLP)
-	quarantine := settings.DLP.Enabled && settings.DLP.Mode == "quarantine" && risk.Level != "none"
+	urlViolated, urlHosts, urlReason := dlp.ScanURLPolicy(ev.Text, settings.URLPolicy)
+	quarantine := (settings.DLP.Enabled && settings.DLP.Mode == "quarantine" && risk.Level != "none") ||
+		(urlViolated && settings.URLPolicy.Action == "quarantine")
 
-	// Sohbet (conversation) bul / oluştur.
+	// Sohbet (conversation) bul / oluştur — (channel, chat) anahtarı.
 	var convID int64
 	var convContact sql.NullInt64
-	err := s.db.QueryRow(`SELECT id, contact_id FROM conversations WHERE chat=?`, ev.Chat).Scan(&convID, &convContact)
+	err := s.db.QueryRow(`SELECT id, contact_id FROM conversations WHERE channel=? AND chat=?`, ev.Channel, ev.Chat).Scan(&convID, &convContact)
 	if errors.Is(err, sql.ErrNoRows) {
-		r, e := s.db.Exec(`INSERT INTO conversations(chat, created_at, last_message_at) VALUES(?,?,?)`, ev.Chat, now(), ev.TS)
+		r, e := s.db.Exec(`INSERT INTO conversations(chat, channel, created_at, last_message_at) VALUES(?,?,?,?)`, ev.Chat, ev.Channel, now(), ev.TS)
 		if e != nil {
 			return res, e
 		}
@@ -695,7 +805,7 @@ func (s *Store) IngestEvent(ev models.IngestEvent) (IngestResult, error) {
 		contactID = &v
 	} else if ev.Chat != "unknown" && !strings.HasPrefix(strings.ToLower(ev.Chat), "whatsapp") {
 		chat := strings.TrimSpace(ev.Chat)
-		newContact := models.Contact{Name: chat, Source: "whatsapp", Owner: settings.Owner}
+		newContact := models.Contact{Name: chat, Source: ev.Channel, Owner: settings.Owner}
 		if normPhone(chat) != "" && len(normPhone(chat)) >= 10 {
 			newContact.Name = "+" + chat
 			newContact.Phone = chat
@@ -712,18 +822,25 @@ func (s *Store) IngestEvent(ev models.IngestEvent) (IngestResult, error) {
 
 	textToStore := ev.Text
 	if quarantine {
-		textToStore = "[DLP karantinası] " + risk.Level + " riskli içerik saklanmadı (" + findingsSummary(risk) + ")"
+		if urlViolated && settings.URLPolicy.Action == "quarantine" {
+			textToStore = "[URL politikası karantinası] bağlantı içeriği saklanmadı (" + urlReason + ": " + strings.Join(urlHosts, ", ") + ")"
+		} else {
+			textToStore = "[DLP karantinası] " + risk.Level + " riskli içerik saklanmadı (" + findingsSummary(risk) + ")"
+		}
 	}
 	findingsJSON, _ := json.Marshal(risk.Findings)
 	tags := []string{}
 	if risk.Level != "none" && risk.Level != "low" {
 		tags = append(tags, "dlp-"+risk.Level)
 	}
+	if urlViolated {
+		tags = append(tags, "url-policy")
+	}
 	tagsJSON, _ := json.Marshal(tags)
 	createdAt := now()
-	_, err = s.db.Exec(`INSERT INTO messages(id, conversation_id, chat, contact_id, direction, sender, text, ts, source, sha256, risk_level, risk_score, risk_findings, tags, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		ev.ID, convID, ev.Chat, nullID(contactID), ev.Direction, ev.From, textToStore, ev.TS, ev.Source, ev.SHA256,
+	_, err = s.db.Exec(`INSERT INTO messages(id, conversation_id, chat, channel, contact_id, direction, sender, text, ts, source, sha256, risk_level, risk_score, risk_findings, tags, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		ev.ID, convID, ev.Chat, ev.Channel, nullID(contactID), ev.Direction, ev.From, textToStore, ev.TS, ev.Source, ev.SHA256,
 		risk.Level, risk.Score, string(findingsJSON), string(tagsJSON), createdAt)
 	if err != nil {
 		return res, err
@@ -741,10 +858,58 @@ func (s *Store) IngestEvent(ev models.IngestEvent) (IngestResult, error) {
 
 	msg, _ := scanMessage(s.db.QueryRow(messageSelect+` WHERE m.id=?`, ev.ID))
 	res = IngestResult{Message: msg, Created: true, Quarantine: quarantine, ConvID: convID, ContactID: contactID}
+
+	// Otomatik olay (incident) üretimi: DLP risk eşiği ve URL politikası.
+	var incidentIDs []int64
+	if shouldIncident(risk.Level, settings.AutoIncidentRisk) {
+		title := fmt.Sprintf("DLP %s risk — %s", risk.Level, ev.Chat)
+		sev := risk.Level
+		if sev == "" || sev == "none" {
+			sev = "low"
+		}
+		inc, e := s.CreateIncident(models.Incident{
+			Title: title, Description: "DLP bulguları: " + findingsSummary(risk),
+			Kind: "dlp", Severity: sev, Status: "open", Priority: priorityForSeverity(sev),
+			MessageID: ev.ID, ContactID: contactID, Chat: ev.Chat, Channel: ev.Channel,
+		})
+		if e == nil {
+			incidentIDs = append(incidentIDs, inc.ID)
+		}
+	}
+	if urlViolated {
+		inc, e := s.CreateIncident(models.Incident{
+			Title:       fmt.Sprintf("URL politikası ihlali — %s", ev.Chat),
+			Description: "Gerekçe: " + urlReason + " · host: " + strings.Join(urlHosts, ", "),
+			Kind:        "url", Severity: "high", Status: "open", Priority: "high",
+			MessageID: ev.ID, ContactID: contactID, Chat: ev.Chat, Channel: ev.Channel,
+		})
+		if e == nil {
+			incidentIDs = append(incidentIDs, inc.ID)
+		}
+	}
+	res.IncidentIDs = incidentIDs
+
 	if s.AfterMessage != nil {
 		s.AfterMessage(msg)
 	}
 	return res, nil
+}
+
+func priorityForSeverity(sev string) string {
+	switch sev {
+	case "critical", "high":
+		return "high"
+	case "medium":
+		return "medium"
+	}
+	return "low"
+}
+
+func shouldIncident(riskLevel, threshold string) bool {
+	if threshold == "none" || threshold == "" {
+		return false
+	}
+	return dlp.LevelRank(riskLevel) >= dlp.LevelRank(threshold)
 }
 
 func findingsSummary(r models.Risk) string {
@@ -1462,6 +1627,8 @@ type KPI struct {
 	Flagged7d       int     `json:"flagged7d"`
 	AutomationRuns  int     `json:"automationRuns"`
 	AutomationRules int     `json:"automationRules"`
+	OpenIncidents   int     `json:"openIncidents"`
+	MTTRHours       float64 `json:"mttrHours"`
 }
 
 // DayPoint — günlük seri noktası.
@@ -1486,6 +1653,13 @@ type ChatCount struct {
 	Count int    `json:"count"`
 }
 
+// ChannelShare — kanal başına mesaj sayısı (grafik için).
+type ChannelShare struct {
+	Channel string `json:"channel"`
+	Label   string `json:"label"`
+	Count   int    `json:"count"`
+}
+
 // Dashboard — tüm dashboard verisi.
 type Dashboard struct {
 	KPI           KPI             `json:"kpi"`
@@ -1494,6 +1668,8 @@ type Dashboard struct {
 	Pipeline      []PipelineStage `json:"pipeline"`
 	TopChats      []ChatCount     `json:"topChats"`
 	RiskBreakdown map[string]int  `json:"riskBreakdown"`
+	Channels      []ChannelShare  `json:"channels"`
+	IncidentTrend []int           `json:"incidentTrend"`
 	Days          int             `json:"days"`
 }
 
@@ -1532,6 +1708,10 @@ func (s *Store) GetDashboard(days int) (Dashboard, error) {
 	d.KPI.Flagged7d = q(`SELECT COUNT(*) FROM messages WHERE risk_level<>'none' AND ts >= ?`, since7)
 	d.KPI.AutomationRuns = q(`SELECT COUNT(*) FROM automation_log`)
 	d.KPI.AutomationRules = q(`SELECT COUNT(*) FROM automation_rules WHERE enabled=1`)
+	d.KPI.OpenIncidents = q(`SELECT COUNT(*) FROM incidents WHERE status IN ('open','investigating')`)
+	var mttr float64
+	s.db.QueryRow(`SELECT COALESCE(AVG((julianday(resolved_at) - julianday(created_at)) * 24.0), 0) FROM incidents WHERE resolved_at <> ''`).Scan(&mttr)
+	d.KPI.MTTRHours = float64(int(mttr*10+0.5)) / 10
 
 	// Günlük seri (son N gün, boş günler 0).
 	dayMap := map[string]*DayPoint{}
@@ -1633,9 +1813,286 @@ func (s *Store) GetDashboard(days int) (Dashboard, error) {
 		rows.Close()
 	}
 
+	// Olay trendi (son N gün) ve kanal dağılımı.
+	incMap := map[string]int{}
+	rows, err = s.db.Query(`SELECT substr(created_at,1,10) AS day, COUNT(*) FROM incidents WHERE substr(created_at,1,10) >= ? GROUP BY day`, since)
+	if err == nil {
+		for rows.Next() {
+			var day string
+			var n int
+			rows.Scan(&day, &n)
+			incMap[day] = n
+		}
+		rows.Close()
+	}
+	d.IncidentTrend = make([]int, 0, len(order))
+	for _, day := range order {
+		d.IncidentTrend = append(d.IncidentTrend, incMap[day])
+	}
+	chanMap := map[string]int{}
+	rows, err = s.db.Query(`SELECT COALESCE(channel,'whatsapp'), COUNT(*) FROM messages GROUP BY channel`)
+	if err == nil {
+		for rows.Next() {
+			var ch string
+			var n int
+			rows.Scan(&ch, &n)
+			chanMap[ch] = n
+		}
+		rows.Close()
+	}
+	d.Channels = []ChannelShare{}
+	for ch, label := range models.KnownChannels {
+		if n, ok := chanMap[ch]; ok && n > 0 {
+			d.Channels = append(d.Channels, ChannelShare{Channel: ch, Label: label, Count: n})
+		}
+	}
+	for ch, n := range chanMap {
+		if _, known := models.KnownChannels[ch]; !known && n > 0 {
+			d.Channels = append(d.Channels, ChannelShare{Channel: ch, Label: ch, Count: n})
+		}
+	}
+	// mesaj sayısına göre azalan sırala
+	for i := 1; i < len(d.Channels); i++ {
+		for j := i; j > 0 && d.Channels[j].Count > d.Channels[j-1].Count; j-- {
+			d.Channels[j], d.Channels[j-1] = d.Channels[j-1], d.Channels[j]
+		}
+	}
+
 	// Boş günlerde dizi boş kalmasın.
 	if d.Pipeline == nil {
 		d.Pipeline = []PipelineStage{}
 	}
 	return d, nil
+}
+
+// ---------- Incidents ----------
+
+const incidentSelect = `SELECT i.id, i.title, i.description, i.kind, i.severity, i.status, i.priority, i.assignee,
+  i.message_id, i.contact_id, COALESCE(c.name,''), i.chat, i.channel, i.rule_id, i.resolution,
+  i.created_at, i.updated_at, i.resolved_at
+  FROM incidents i LEFT JOIN contacts c ON c.id = i.contact_id`
+
+func scanIncident(sc interface{ Scan(...any) error }) (models.Incident, error) {
+	var in models.Incident
+	var cid, rid sql.NullInt64
+	err := sc.Scan(&in.ID, &in.Title, &in.Description, &in.Kind, &in.Severity, &in.Status, &in.Priority,
+		&in.Assignee, &in.MessageID, &cid, &in.ContactName, &in.Chat, &in.Channel, &rid,
+		&in.Resolution, &in.CreatedAt, &in.UpdatedAt, &in.ResolvedAt)
+	if err != nil {
+		return in, err
+	}
+	if cid.Valid {
+		in.ContactID = &cid.Int64
+	}
+	if rid.Valid {
+		in.RuleID = &rid.Int64
+	}
+	return in, nil
+}
+
+// CreateIncident — yeni güvenlik olayı.
+func (s *Store) CreateIncident(in models.Incident) (models.Incident, error) {
+	if strings.TrimSpace(in.Title) == "" {
+		return in, errors.New("title is required")
+	}
+	if in.Kind == "" {
+		in.Kind = "dlp"
+	}
+	switch in.Severity {
+	case "low", "medium", "high", "critical":
+	default:
+		in.Severity = "medium"
+	}
+	if in.Status == "" {
+		in.Status = "open"
+	}
+	if in.Priority == "" {
+		in.Priority = priorityForSeverity(in.Severity)
+	}
+	if in.Channel == "" {
+		in.Channel = "whatsapp"
+	}
+	t := now()
+	res, err := s.db.Exec(`INSERT INTO incidents(title, description, kind, severity, status, priority, assignee, message_id, contact_id, chat, channel, rule_id, resolution, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		in.Title, in.Description, in.Kind, in.Severity, in.Status, in.Priority, in.Assignee, in.MessageID,
+		nullID(in.ContactID), in.Chat, in.Channel, nullID(in.RuleID), in.Resolution, t, t)
+	if err != nil {
+		return in, err
+	}
+	id, _ := res.LastInsertId()
+	return s.GetIncident(id)
+}
+
+// GetIncident — tek olay.
+func (s *Store) GetIncident(id int64) (models.Incident, error) {
+	in, err := scanIncident(s.db.QueryRow(incidentSelect+` WHERE i.id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return in, ErrNotFound
+	}
+	return in, err
+}
+
+// ListIncidents — filtreli olay listesi (en yeni önce).
+func (s *Store) ListIncidents(status, severity, channel, q string, limit int) ([]models.Incident, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.Query(incidentSelect + ` ORDER BY i.id DESC LIMIT 1000`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Incident{}
+	ql := strings.ToLower(strings.TrimSpace(q))
+	for rows.Next() {
+		in, err := scanIncident(rows)
+		if err != nil {
+			return nil, err
+		}
+		if status != "" && in.Status != status {
+			continue
+		}
+		if severity != "" && in.Severity != severity {
+			continue
+		}
+		if channel != "" && in.Channel != channel {
+			continue
+		}
+		if ql != "" && !strings.Contains(strings.ToLower(in.Title+" "+in.Description+" "+in.Chat+" "+in.ContactName), ql) {
+			continue
+		}
+		out = append(out, in)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
+// UpdateIncident — olayı günceller (durum çözüldüyse resolved_at).
+func (s *Store) UpdateIncident(id int64, in models.Incident) (models.Incident, error) {
+	old, err := s.GetIncident(id)
+	if err != nil {
+		return in, err
+	}
+	if in.Title == "" {
+		in.Title = old.Title
+	}
+	if in.Description == "" {
+		in.Description = old.Description
+	}
+	if in.Kind == "" {
+		in.Kind = old.Kind
+	}
+	if in.Severity == "" {
+		in.Severity = old.Severity
+	}
+	if in.Status == "" {
+		in.Status = old.Status
+	}
+	if in.Priority == "" {
+		in.Priority = old.Priority
+	}
+	if in.Assignee == "" {
+		in.Assignee = old.Assignee
+	}
+	if in.ContactID == nil {
+		in.ContactID = old.ContactID
+	}
+	if in.Channel == "" {
+		in.Channel = old.Channel
+	}
+	if in.Resolution == "" {
+		in.Resolution = old.Resolution
+	}
+	resolvedAt := old.ResolvedAt
+	t := now()
+	if in.Status == "resolved" && resolvedAt == "" {
+		resolvedAt = t
+	}
+	if in.Status != "resolved" {
+		resolvedAt = ""
+	}
+	_, err = s.db.Exec(`UPDATE incidents SET title=?, description=?, kind=?, severity=?, status=?, priority=?, assignee=?, chat=?, channel=?, resolution=?, updated_at=?, resolved_at=? WHERE id=?`,
+		in.Title, in.Description, in.Kind, in.Severity, in.Status, in.Priority, in.Assignee, in.Chat, in.Channel, in.Resolution, t, resolvedAt, id)
+	if err != nil {
+		return in, err
+	}
+	return s.GetIncident(id)
+}
+
+// DeleteIncident — olayı siler.
+func (s *Store) DeleteIncident(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM incidents WHERE id=?`, id)
+	return err
+}
+
+// ChannelStats — kanal başına sohbet/mesaj/riskli/olay sayıları.
+func (s *Store) ChannelStats() ([]models.ChannelStat, error) {
+	by := map[string]*models.ChannelStat{}
+	get := func(ch string) *models.ChannelStat {
+		if by[ch] == nil {
+			by[ch] = &models.ChannelStat{Channel: ch, Label: models.ChannelLabel(ch)}
+		}
+		return by[ch]
+	}
+	// mesaj sayıları + son zaman
+	rows, err := s.db.Query(`SELECT COALESCE(channel,'whatsapp'), COUNT(*), SUM(CASE WHEN risk_level<>'none' THEN 1 ELSE 0 END), COALESCE(MAX(ts),'') FROM messages GROUP BY channel`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var ch, last string
+		var msgs, flagged int
+		if err := rows.Scan(&ch, &msgs, &flagged, &last); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		st := get(ch)
+		st.Messages = msgs
+		st.Flagged = flagged
+		st.LastAt = last
+	}
+	rows.Close()
+	// sohbet sayıları
+	rows, err = s.db.Query(`SELECT COALESCE(channel,'whatsapp'), COUNT(*) FROM conversations GROUP BY channel`)
+	if err == nil {
+		for rows.Next() {
+			var ch string
+			var n int
+			rows.Scan(&ch, &n)
+			get(ch).Conversations = n
+		}
+		rows.Close()
+	}
+	// olay sayıları
+	rows, err = s.db.Query(`SELECT COALESCE(channel,'whatsapp'), COUNT(*) FROM incidents GROUP BY channel`)
+	if err == nil {
+		for rows.Next() {
+			var ch string
+			var n int
+			rows.Scan(&ch, &n)
+			get(ch).Incidents = n
+		}
+		rows.Close()
+	}
+	// bilinen tüm kanallar (sıfır olsa da) sırayla
+	out := []models.ChannelStat{}
+	order := []string{"whatsapp", "telegram", "imessage", "wechat", "line", "signal", "slack", "teams", "sms", "rcs", "email", "call", "web"}
+	seen := map[string]bool{}
+	for _, ch := range order {
+		seen[ch] = true
+		if st, ok := by[ch]; ok {
+			out = append(out, *st)
+		} else {
+			out = append(out, models.ChannelStat{Channel: ch, Label: models.ChannelLabel(ch)})
+		}
+	}
+	for ch, st := range by {
+		if !seen[ch] {
+			out = append(out, *st)
+		}
+	}
+	return out, nil
 }

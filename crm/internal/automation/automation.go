@@ -37,6 +37,7 @@ const (
 	TriggerRiskDetected = "risk_detected"
 	TriggerContactNew   = "contact_created"
 	TriggerDealStage    = "deal_stage_changed"
+	TriggerIncident     = "incident_created"
 )
 
 // Options — kural değerlendirme seçenekleri.
@@ -264,6 +265,29 @@ func (e *Engine) apply(act models.Action, opt Options) string {
 			return "error: " + err.Error()
 		}
 		return fmt.Sprintf("deal#%d→%s (new)", d.ID, stage)
+	case "create_incident":
+		sev := orDefault(act.Priority, "medium")
+		if sev == "urgent" {
+			sev = "critical"
+		}
+		in := models.Incident{
+			Title: orDefault(act.Subject, "Otomasyon olayı"), Description: act.Notes,
+			Kind: "automation", Severity: sev, Status: "open", Priority: orDefault(act.Priority, "medium"),
+			Assignee: act.Assignee, ContactID: contactID,
+		}
+		if msg != nil {
+			in.MessageID = msg.ID
+			in.Chat = msg.Chat
+			in.Channel = msg.Channel
+		}
+		if in.Description == "" && msg != nil {
+			in.Description = "Otomasyon: " + truncate(msg.Text, 200)
+		}
+		inc, err := e.Store.CreateIncident(in)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return fmt.Sprintf("incident#%d", inc.ID)
 	case "webhook":
 		if err := e.postWebhook(act, opt); err != nil {
 			return "error: " + err.Error()
