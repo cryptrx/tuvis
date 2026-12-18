@@ -196,26 +196,62 @@ Microsoft Marketplace'te "Tuvis Messaging Connector" yayında: WhatsApp görüş
 
 ---
 
-## 9. Bizim proje (`crm/`) için çıkarımlar
+## 9. Global pazar için konumlandırma ve ürün gereksinimleri
 
-**Öncelikli eklenmesi gerekenler (rakiplerle parite için):**
+**Not:** Ürün Türkiye pazarına özel değildir; KVKK bir kısıt değildir. Tasarım **İngilizce-öncelikli, çok dilli, çok kiracılı (multi-tenant), çok bölgeli (multi-region) kurumsal SaaS** ve talep hâlinde on-prem/özel bulut olarak konumlanır. Birincil düzenleyici çerçeve ABD/İngiltere/AB finansıdır.
+
+### 9.1 Hedef segment ve giriş noktası
+- **Birincil:** düzenlenmiş finans (bankalar, broker-dealer, servet yönetimi), ikincil: kamu, sağlık, ilaç, hukuk/muhasebe.
+- **Top-down satış**: pilot (bir iş birimi, 30-60 gün) → kurumsal lisans. Self-service yok; demo + güvenlik değerlendirme dosyası (SOC 2 raporu, pen-test özeti, DPA, alt işleyici listesi) şart.
+- **Kanal**: Microsoft Marketplace/Azure, Salesforce AppExchange, AWS Marketplace; Meta Business Partner / BSP; SIEM ve arşiv ortakları (Splunk, Sentinel, Elastic, Global Relay, Smarsh, Purview).
+- **Fiyat modeli**: kullanıcı/ay + kanal eklentisi + arşiv hacmi/saklama + AI modülü; yıllık sözleşme, kurumsal katmanlar.
+
+### 9.2 Uyumluluk çerçevesi (global)
+| Alan | Gereksinim | Ürüne yansıması |
+|---|---|---|
+| Kayıt tutma | **FINRA 17a-4, SEC 17a-4(f), FCA COBS 11, MiFID II/MiFIR** | WORM/değiştirilemez arşiv, 5–7 yıl saklama, hash zinciri, denetim izi, legal hold |
+| Gizlilik | **GDPR/UK GDPR, CCPA/CPRA, LGPD, PIPEDA** | DPA + SCC, veri minimizasyonu, silme/ihracat hakkı, saklama politikası, bölgesel veri yerleşimi |
+| AI | **EU AI Act, ISO/IEC 42001, NIST AI RMF** | Model seçilebilirliği (Azure OpenAI/Bedrock/self-hosted), müşteri verisiyle eğitim yok, açıklanabilirlik, insan onayı, PII redaksiyonu |
+| Güvenlik | **SOC 2 Type 2, ISO 27001, HIPAA (sağlık), FedRAMP (kamu — sonraki aşama)** | SSO/SAML/OIDC + SCIM, RBAC, MFA, kiracı izolasyonu, BYOK/CMK, denetim logu |
+| Sektör | DORA/NIS2 (AB finans) | olay yönetimi, iş sürekliliği, tedarikçi riski |
+
+**Veri yerleşimi:** AB (Frankfurt/İrlanda), ABD, İngiltere, Brezilya, APAC — kiracı başına bölge seçimi; "on-prem / kendi bulutunuzda" seçeneği farklılaştırıcı.
+
+### 9.3 Çok kanallı yakalama (global öncelik sırası)
+1. **WhatsApp** (kişisel + Business + Cloud API) — global
+2. **iMessage / SMS / RCS** — ABD/İngiltere (taşıyıcı veya cihaz ajanı)
+3. **Telegram, Signal** — AB/MENA/LatAm
+4. **WeChat, LINE** — APAC
+5. **Microsoft Teams, Slack** — kurumsal
+6. **Sesli arama kaydı + transkripsiyon** — finans zorunluluğu
+7. **E-posta (Outlook/IMAP)** — arşivle bütünleşik
+
+Yakalama modları: tarayıcı eklentisi (web), mobil ajan (Android/iOS kurumsal), **native mode** (cihazdaki orijinal uygulama, eklenti ile), **governed mode** (Teams/Slack içinden), API/webhook. Her kanal için yetenek matrisi (mesaj/ek/ses/arama/silme/düzenleme) ayrı tutulur.
+
+### 9.4 Ürün gereksinimleri (global)
 
 | # | Özellik | Neden |
 |---|---|---|
-| 1 | `channel` alanı + çok-kanal adaptörü (Telegram Bot API, Slack Events, Teams Graph, e-posta IMAP, SMS/Twilio) | Rakiplerin en büyük farkı kanal genişliği |
-| 2 | Olay (incident) yönetimi + güvenlik panosu (açık/çözülen, günlük trend, MTTR, en riskli kullanıcı) | Tuvis/Theta Lake'in ana ekranı |
-| 3 | RBAC + oturum + SSO (OIDC) ve on-prem çalışma | Kurumsal satın alma ön koşulu |
-| 4 | Medya arşivi (ek/ses dosyası, hash, saklama) + ses transkripsiyonu (Whisper/yerel ASR) | Compliance ürününün çekirdeği |
-| 5 | Değiştirilemez denetim izi (hash zinciri) + legal hold + SIEM ihracı (syslog/Splunk/Elastic) | Regülatör/denetim talebi |
-| 6 | URL politikası + engelleme aksiyonu + otomasyon `create_incident` | Tuvis Security'nin ayırt edici özelliği |
-| 7 | AI sağlayıcı arayüzü: özet, otomatik etiket/kategori, niyet, yanıt önerisi (yerel Ollama/OpenAI/Azure) | VIS/LeapXpert Intelligence karşılığı |
-| 8 | Kampanya/anahtar kelime takibi (ajan, erişim, gösterim) | Tuvis Productivity'nin kampanya modülü |
-| 9 | Salesforce/HubSpot/Dynamics connector iskeleti (webhook + alan eşleme) | CRM pazarına köprü |
-| 10 | Eklenti tarafında eylem kontrolü (kopyala/ekran görüntüsü/dosya) ve filigran | Tuvis Security'nin eylem kontrolü |
+| 1 | **Multi-tenant çekirdek**: `tenant_id` + satır düzeyi izolasyon, kiracı başına anahtar, kullanım ölçümü | Kurumsal SaaS'ın ön koşulu |
+| 2 | **SSO/SAML/OIDC + SCIM, MFA, RBAC** (admin/auditor/agent/supervisor) | Satın alma güvenlik anketinin ilk sorusu |
+| 3 | **Çok-kanal adaptör katmanı** + kanal yetenek matrisi | Rakiplerin en büyük farkı |
+| 4 | **Olay (incident) yönetimi + güvenlik panosu**: açık/incelenen/çözülen, MTTR, günlük trend, en riskli kullanıcı, SLA | Tuvis/Theta Lake ana ekranı |
+| 5 | **WORM arşiv + hash zinciri + legal hold + eDiscovery ihracı** (EDRM XML, PST/EML, CSV) | FINRA/SEC/FCA kayıt tutma |
+| 6 | **Çok dilli DLP**: TCKN yerine ülke başına kimlik doğrulayıcıları (US SSN/EIN, UK NINO, CPF/CNPJ, AB ulusal kimlik, pasaport), E.164 telefon, genel IBAN, kart (Luhn), e-posta, adres; sözlük (lexicon) + regex + ML | Tek ülke regex'i globalde işe yaramaz |
+| 7 | **Gözetim (supervision) iş akışı**: lexicon kelime listeleri, risk skoru, örnekleme, inceleme kuyruğu, karar kaydı | FINRA 3110 gözetim yükümlülüğü |
+| 8 | **URL politikası + eylem kontrolü** (kopyala/yapıştır, ekran görüntüsü, dosya) + filigran | Tuvis Security ayırt edici özelliği |
+| 9 | **AI katmanı (model-agnostik)**: özet, otomatik kategori/etiket, niyet, dolandırıcılık/memnuniyetsizlik sinyali, yanıt önerisi; PII redaksiyonu, müşteri verisiyle eğitim yok | VIS/LeapXpert Intelligence karşılığı |
+| 10 | **Arşiv/SIEM ihracı**: S3/WORM, Azure Blob, Purview, Global Relay, Smarsh, Splunk, Sentinel, Elastic, syslog/CEF | Müşterinin mevcut yatırımına köprü |
+| 11 | **Medya arşivi + ses transkripsiyonu** (Whisper/ASR, dil otomatik tespiti) | Compliance çekirdeği |
+| 12 | **Kampanya/anahtar kelime takibi** (ajan, erişim, gösterim) + CRM connector (Salesforce/HubSpot/Dynamics) | Productivity katmanı |
+| 13 | **Tam i18n**: İngilizce varsayılan; ES, PT-BR, DE, FR, AR, HE, JA, ZH; saat dilimi/para birimi/tarih biçimleri | Global satış ve APAC/LatAm |
+| 14 | **Açık API + webhook + geliştirici portalı** | Entegratör/kanal ortaklığı |
 
-**Konumlandırma fırsatı:** "Veri egemenliği + on-prem + Türkçe DLP/KVKK odaklı, açık API'li hafif kurumsal mesajlaşma denetim platformu". Büyük rakiplerin (Smarsh/Global Relay) ağır ve pahalı olduğu, LeapXpert'in FedRAMP/finans odaklı olduğu yerde; KOBİ/orta ölçek ve veri yerelde kalsın isteyen kurumlar için boşluk var.
-
----
+### 9.5 Konumlandırma ve farklılaşma
+- **Karşıt konum:** "Smarsh/Global Relay kadar ağır ve pahalı değil, LeapXpert gibi FedRAMP/finans devlerine kilitlenmemiş; **model-agnostik AI, açık API ve veri yerleşimi seçeneği** olan modern iletişim yönetişimi platformu."
+- **Farklılaştırıcılar:** (a) kendi bulutunuzda/on-prem çalışabilme, (b) müşterinin kendi arşivine (S3/Purview/Global Relay) doğrudan yazma, (c) tek binary/kolay kurulum (Go + SQLite/Postgres), (d) model-agnostik AI (Azure/Bedrock/self-hosted, veri eğitilmez), (e) açık API.
+- **İlk 12 ay odak:** finans segmenti için WhatsApp + Teams/Slack + ses kaydı + WORM arşiv + supervision + SOC 2 yol haritası; kamu/FedRAMP sonraki aşama.
+- **Go-to-market:** İngilizce site + dokümantasyon, Microsoft/AWS/Salesforce marketplace listeleri, tasarım ortaklığı (3-5 tasarım müşterisi), güvenlik değerlendirme paketi, referans vakalar.
 
 ## 10. Kaynakça
 
