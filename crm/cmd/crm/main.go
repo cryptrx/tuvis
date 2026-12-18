@@ -3,8 +3,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"log"
@@ -18,6 +16,7 @@ import (
 	"tuvis/crm/internal/api"
 	"tuvis/crm/internal/automation"
 	"tuvis/crm/internal/store"
+	"tuvis/crm/internal/token"
 )
 
 func envOr(key, def string) string {
@@ -27,23 +26,29 @@ func envOr(key, def string) string {
 	return def
 }
 
-func randomToken() string {
-	b := make([]byte, 24)
-	rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
 func main() {
 	addr := flag.String("addr", envOr("CRM_ADDR", "127.0.0.1:8810"), "dinleme adresi")
 	dbPath := flag.String("db", envOr("CRM_DB", "crm/data/crm.db"), "SQLite veritabanı yolu")
-	token := flag.String("token", envOr("CRM_TOKEN", ""), "API/panel token'ı (boşsa rastgele üretilir)")
+	tokenFlag := flag.String("token", envOr("CRM_TOKEN", ""), "API/panel token'ı (boşsa sırayla CRM_TOKEN_FILE / data/.token / rastgele)")
+	tokenFile := flag.String("token-file", envOr("CRM_TOKEN_FILE", ""), "token dosyası (boşsa db dizinindeki .token)")
 	flag.Parse()
 
-	if dir := filepath.Dir(*dbPath); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+	dbDir := filepath.Dir(*dbPath)
+	if dbDir != "." && dbDir != "" {
+		if err := os.MkdirAll(dbDir, 0o755); err != nil {
 			log.Fatalf("db dizini oluşturulamadı: %v", err)
 		}
 	}
+	tokPath := *tokenFile
+	if tokPath == "" {
+		tokPath = filepath.Join(dbDir, ".token")
+	}
+	res, err := token.Resolve(*tokenFlag, envOr("CRM_TOKEN", ""), tokPath)
+	if err != nil {
+		log.Fatalf("token çözümlenemedi: %v", err)
+	}
+	apiToken := res.Token
+
 	st, err := store.Open(*dbPath)
 	if err != nil {
 		log.Fatalf("veritabanı açılamadı: %v", err)
@@ -51,13 +56,6 @@ func main() {
 	defer st.Close()
 
 	eng := automation.New(st)
-
-	apiToken := *token
-	generated := false
-	if apiToken == "" {
-		apiToken = randomToken()
-		generated = true
-	}
 	a := api.New(st, eng, apiToken)
 
 	srv := &http.Server{
@@ -72,10 +70,15 @@ func main() {
 	go func() {
 		log.Printf("Tuvis CRM başlatıldı → http://%s", *addr)
 		log.Printf("Panel: http://%s/", *addr)
-		if generated {
-			log.Printf("CRM_TOKEN (bu oturum için rastgele): %s", apiToken)
-		} else {
-			log.Printf("CRM_TOKEN: ortam değişkeninden okundu")
+		switch res.Source {
+		case token.SourceFlag:
+			log.Printf("Token kaynağı: -token bayrağı")
+		case token.SourceEnv:
+			log.Printf("Token kaynağı: CRM_TOKEN ortam değişkeni")
+		case token.SourceFile:
+			log.Printf("Token kaynağı: %s", res.Path)
+		default:
+			log.Printf("Token üretildi ve kaydedildi: %s (panel girişi için bu dosyadaki değeri kullanın)", res.Path)
 		}
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("sunucu hatası: %v", err)

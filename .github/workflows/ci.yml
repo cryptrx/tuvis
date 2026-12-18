@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-crm:
+    name: Go CRM — fmt, vet, test, build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: crm/go.mod
+          cache-dependency-path: crm/go.sum
+
+      - name: gofmt check
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Biçimlendirilmemiş dosyalar:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test (unit + ingest + api)
+        run: go test ./... -count=1 -race
+
+      - name: go build
+        run: go build -o bin/crm ./cmd/crm
+
+      - name: Smoke test (health, auth, seed, dashboard)
+        run: |
+          CRM_TOKEN=ci-token ./bin/crm -addr 127.0.0.1:8811 -db /tmp/crm-ci.db >/tmp/crm-ci.log 2>&1 &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            curl -s -m 1 http://127.0.0.1:8811/api/health | grep -q '"ok":true' && break
+            sleep 0.1
+          done
+          curl -s http://127.0.0.1:8811/api/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8811/api/contacts)" = "401"
+          curl -s -X POST http://127.0.0.1:8811/api/seed -H 'X-CRM-Token: ci-token' -H 'content-type: application/json' -d '{}' | grep -q '"seeded":true'
+          curl -s http://127.0.0.1:8811/api/dashboard -H 'X-CRM-Token: ci-token' | grep -q '"kpi"'
+          curl -s http://127.0.0.1:8811/ | grep -q 'Tuvis CRM'
+          echo "smoke OK"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crm-linux-amd64
+          path: crm/bin/crm
+          if-no-files-found: error
+
+  node-relay:
+    name: Node relay — tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check
+        run: |
+          node --check server/index.js
+          node --check server/public/app.js
+          node --check server/lib/dlp.js
+
+      - name: Unit tests
+        run: node --test tests/*.test.mjs

@@ -63,7 +63,7 @@
       options.body = JSON.stringify(options.body);
     }
     const res = await fetch(path, options);
-    if (res.status === 401) { logout('Oturum sona erdi veya token geçersiz.'); throw new Error('unauthorized'); }
+    if (res.status === 401) { logout(); throw new Error('unauthorized'); }
     if (res.status === 204) return null;
     const text = await res.text();
     let data = null;
@@ -1205,10 +1205,24 @@
   $('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const t = $('login-token').value.trim();
-    if (!t) return;
+    const err = $('login-error');
+    if (!t) { err.textContent = 'Panel token boş olamaz.'; err.hidden = false; return; }
     sessionStorage.setItem(TOKEN_KEY, t);
-    $('login-error').hidden = true;
-    boot();
+    err.hidden = true;
+    try {
+      await api('/api/auth/check');
+      await boot();
+    } catch (e) {
+      if (String(e.message) === 'unauthorized') {
+        sessionStorage.removeItem(TOKEN_KEY);
+        err.textContent = 'Token geçersiz. Doğru token sunucu konsolunda veya crm/data/.token dosyasındadır (./run.sh çıktısı).';
+        err.hidden = false;
+        $('login-token').select();
+      } else {
+        err.textContent = 'Sunucuya ulaşılamadı: ' + e.message;
+        err.hidden = false;
+      }
+    }
   });
   $('logout-btn').addEventListener('click', () => logout());
   window.addEventListener('hashchange', loadRoute);

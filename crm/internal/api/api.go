@@ -134,6 +134,11 @@ func (a *API) routes() {
 			fileServer.ServeHTTP(w, r)
 			return
 		}
+		// Bilinmeyen /api/* yolları SPA HTML'i değil, JSON 404 döner.
+		if strings.HasPrefix(p, "/api/") {
+			writeErr(w, http.StatusNotFound, "not found")
+			return
+		}
 		// bilinmeyen GET → SPA index (hash routing kullanılıyor ama olsun)
 		serveEmbedded(w, r, "index.html", "text/html; charset=utf-8")
 	})
